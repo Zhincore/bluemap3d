@@ -27,13 +27,16 @@ public final class CreateAddon {
     // them - see ChunkTracker and BearingProvider's own class header - so both it and the
     // provider that reads it are kept as fields rather than built inline below.
     private final ChunkTracker chunks = new ChunkTracker();
-    private final BearingProvider bearings = new BearingProvider(chunks);
-    private final ContraptionProvider contraptions = new ContraptionProvider();
-    private final StationFlagProvider stationFlags = new StationFlagProvider();
+    // Where and when the providers' unloaded-chunk caches are saved; see CacheStore.
+    private final CacheStore caches = new CacheStore();
+    private final BearingProvider bearings = new BearingProvider(chunks, caches);
+    private final ContraptionProvider contraptions = new ContraptionProvider(caches);
+    private final StationFlagProvider stationFlags = new StationFlagProvider(caches);
 
     public CreateAddon(FMLJavaModLoadingContext context) {
         context.registerConfig(ModConfig.Type.SERVER, CreateConfig.SPEC);
         MinecraftForge.EVENT_BUS.register(chunks);
+        MinecraftForge.EVENT_BUS.register(caches);
         MinecraftForge.EVENT_BUS.register(this);
         // Before the providers, so a contraption published on the very first tick already
         // has its copycats' resolver to ask.
@@ -46,6 +49,10 @@ public final class CreateAddon {
 
     @SubscribeEvent
     public void onServerStopped(ServerStoppedEvent event) {
+        // Before the providers clear: anything marked dirty after the last level save is
+        // written now rather than dropped with the caches.
+        caches.saveAll();
+        caches.clear();
         chunks.clear();
         bearings.clear();
         contraptions.clear();

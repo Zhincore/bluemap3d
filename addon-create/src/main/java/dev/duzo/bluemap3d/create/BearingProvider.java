@@ -119,7 +119,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   of the last known pose and keeps publishing it, frozen, while the chunk is unloaded -
  *   which is exactly what the game would show if you flew there and loaded the chunk
  *   yourself. No pop-in, no pop-out, no re-bake churn from ordinary chunk traffic. The
- *   cache is persisted per dimension as a {@link SavedCache} and read back on a level's
+ *   cache is persisted per dimension as a {@link SavedCache} in BlueMap's data directory
+ *   (see {@link CacheStore}) and read back on a level's
  *   first publish, so caps come back after a restart together with the sails
  *   {@link ContraptionProvider} restores - see {@link #loadPoses}. It is only marked dirty
  *   when what a restart would draw changes, see {@link #restoreKey}.</li>
@@ -188,21 +189,23 @@ public final class BearingProvider implements SceneObjectProvider {
     /** Minimum time between accepting a new baked pose for one bearing. See the class header. */
     private static final long MIN_REBAKE_INTERVAL_MILLIS = 5_000L;
 
-    /** Name of the per-dimension {@link SavedCache} the pose cache is persisted in. */
-    private static final String POSE_DATA_NAME = "bluemap3d_create_bearings";
+    /** File name of the per-dimension {@link SavedCache} the pose cache is persisted in. */
+    private static final String POSE_DATA_NAME = "bearings.dat";
 
     /** Entry layout version of {@link #POSE_DATA_NAME}; see {@link #readPose}. */
     private static final int POSE_DATA_VERSION = 1;
 
     private final ChunkTracker chunks;
+    private final CacheStore store;
     private final Map<ServerLevel, AtomicInteger> sliceIndex = new ConcurrentHashMap<>();
     private final Map<ServerLevel, LevelPoses> poseCache = new ConcurrentHashMap<>();
 
     /** Logged once, the same pattern {@link CurvedTrackProvider} uses for its own limits. */
     private final AtomicBoolean capLogged = new AtomicBoolean(false);
 
-    public BearingProvider(ChunkTracker chunks) {
+    public BearingProvider(ChunkTracker chunks, CacheStore store) {
         this.chunks = chunks;
+        this.store = store;
     }
 
     @Override
@@ -216,7 +219,7 @@ public final class BearingProvider implements SceneObjectProvider {
             return List.of();
         }
 
-        LevelPoses poses = poseCache.computeIfAbsent(level, BearingProvider::loadPoses);
+        LevelPoses poses = poseCache.computeIfAbsent(level, this::loadPoses);
         Map<BlockPos, BearingPose> cache = poses.entries;
 
         scanSlice(level, poses);
@@ -346,8 +349,8 @@ public final class BearingProvider implements SceneObjectProvider {
      * lowered since. A restored pose is checked like any other: once its chunk is loaded
      * and the bearing is gone, {@link #refreshLoadedEntries} drops it.
      */
-    private static LevelPoses loadPoses(ServerLevel level) {
-        SavedCache saved = SavedCache.of(level, POSE_DATA_NAME, POSE_DATA_VERSION);
+    private LevelPoses loadPoses(ServerLevel level) {
+        SavedCache saved = store.open(level, POSE_DATA_NAME, POSE_DATA_VERSION);
         LevelPoses poses = new LevelPoses(saved);
         saved.readEntries(BearingProvider::readPose, entry -> poses.entries.put(entry.getKey(), entry.getValue()));
         saved.writeWith(() -> writePoses(poses));

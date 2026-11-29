@@ -126,9 +126,10 @@ public final class CreateConfig {
                         "for there - this addon instead remembers its last known pose and keeps",
                         "publishing that, unchanged, until its chunk loads again. This bounds how",
                         "many of those remembered poses are kept at once; the least recently seen",
-                        "ones are dropped first once the ceiling is hit. The cache is saved with",
-                        "the world, so it survives a restart; this bounds memory and save size,",
-                        "it is not a correctness knob.")
+                        "ones are dropped first once the ceiling is hit. The cache is saved in",
+                        "BlueMap's data folder (bluemap3d/cache), so it survives a restart but is",
+                        "not part of a world backup; this bounds memory and file size, it is not",
+                        "a correctness knob.")
                 .defineInRange("maxBearingCacheEntries", 4096, 1, 1_000_000);
 
         builder.pop();
@@ -143,9 +144,10 @@ public final class CreateConfig {
                         "publishing that until its chunk loads again, still turning at its last",
                         "rate if a bearing drives it. This bounds how many of those remembered",
                         "contraptions are kept at once; the least recently seen ones are dropped",
-                        "first once the ceiling is hit. The cache is saved with the world, so it",
-                        "survives a restart; this bounds memory and save size, it is not a",
-                        "correctness knob.")
+                        "first once the ceiling is hit. The cache is saved in BlueMap's data",
+                        "folder (bluemap3d/cache), so it survives a restart but is not part of a",
+                        "world backup; this bounds memory and file size, it is not a correctness",
+                        "knob.")
                 .defineInRange("maxContraptionCacheEntries", 1024, 1, 1_000_000);
 
         builder.pop();
@@ -163,8 +165,8 @@ public final class CreateConfig {
                         "On by default. Purely additive, same reasoning as bearingCaps above.",
                         "The flag's yaw needs a loaded chunk to resolve once; until that has",
                         "happened for a given station it is drawn with no flag at all rather",
-                        "than one at a guessed orientation. Once resolved, the yaw is saved with",
-                        "the world and survives a restart.")
+                        "than one at a guessed orientation. Once resolved, the yaw is saved in",
+                        "BlueMap's data folder (bluemap3d/cache) and survives a restart.")
                 .define("stationFlags", true);
 
         MAX_STATION_FLAGS = builder

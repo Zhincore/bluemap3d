@@ -119,15 +119,18 @@ import java.util.function.Supplier;
  * recently seen live first.
  *
  * <h2>Across restarts</h2>
- * The cache is persisted per dimension as a {@link SavedCache}, written with the world's
- * own saves, and read back on a level's first publish after start - see
- * {@link #loadContraptions}. Each entry keeps its object id, position, rotation, spin axis
+ * The cache is persisted per dimension as a {@link SavedCache} in BlueMap's data
+ * directory, written when the level saves, and read back on a level's first publish after
+ * start - see {@link CacheStore} and {@link #loadContraptions}. Each entry keeps its object id, position, rotation, spin axis
  * and step, entity chunk, sample game time, geometry version, and the contraption's type
  * and block list in Create's own format, which is what rebuilds its geometry through the
  * same {@link #buildGeometry} a live contraption goes through. Game time is saved with the
  * world, so a restored windmill turns on from exactly where its last sample predicts. A
  * restored entry is then kept or dropped by the same rule as any other, so a contraption
- * taken apart while the server was down disappears once its chunk next loads.
+ * taken apart while the server was down disappears once its chunk next loads. The file is
+ * not part of the world save, so it is not in a world backup either: after a rollback an
+ * entry can be stale until its chunk loads, and a spin sampled after the restored game
+ * time holds still until the world catches up - see {@link Pose#rotationAt}.
  *
  * <p>The saved sample is only replaced, and the data only marked dirty, when a restart
  * would otherwise restore something visibly different - see {@link #differsFromSaved}.
@@ -228,8 +231,8 @@ public final class ContraptionProvider implements SceneObjectProvider {
      */
     private static final long GEOMETRY_REVISION = 3L;
 
-    /** Name of the per-dimension {@link SavedCache} the contraption cache is persisted in. */
-    private static final String CONTRAPTION_DATA_NAME = "bluemap3d_create_contraptions";
+    /** File name of the per-dimension {@link SavedCache} the contraption cache is persisted in. */
+    private static final String CONTRAPTION_DATA_NAME = "contraptions.dat";
 
     /** Entry layout version of {@link #CONTRAPTION_DATA_NAME}; see {@link #readContraption}. */
     private static final int CONTRAPTION_DATA_VERSION = 1;
@@ -474,6 +477,12 @@ public final class ContraptionProvider implements SceneObjectProvider {
      */
     private final Map<ServerLevel, LevelContraptions> contraptionCaches = new ConcurrentHashMap<>();
 
+    private final CacheStore store;
+
+    public ContraptionProvider(CacheStore store) {
+        this.store = store;
+    }
+
     @Override
     public String id() {
         return "create_contraptions";
@@ -524,7 +533,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * most recently seen ones when the ceiling has been lowered since.
      */
     private LevelContraptions loadContraptions(ServerLevel level, int maxBlocks) {
-        SavedCache saved = SavedCache.of(level, CONTRAPTION_DATA_NAME, CONTRAPTION_DATA_VERSION);
+        SavedCache saved = store.open(level, CONTRAPTION_DATA_NAME, CONTRAPTION_DATA_VERSION);
         LevelContraptions cache = new LevelContraptions(saved);
         saved.readEntries(tag -> readContraption(level, maxBlocks, tag), entry -> {
             cache.entries.put(entry.getKey(), entry.getValue());

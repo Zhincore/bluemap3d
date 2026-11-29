@@ -166,7 +166,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * is skipped outright - not drawn with a guessed yaw. This mirrors
  * {@link BearingProvider}'s pose cache: current when loaded, frozen when not, correct
  * either way, with no chunk scan on the discovery side at all. Like that cache it is
- * persisted per dimension as a {@link SavedCache} - see {@link #loadYaws} - so a flag
+ * persisted per dimension as a {@link SavedCache} in BlueMap's data directory - see
+ * {@link #loadYaws} and {@link CacheStore} - so a flag
  * resolved before a restart is drawn again without its chunks having to load first; it
  * is only marked dirty when a station's resolved yaw changes or a station leaves the
  * graph.
@@ -203,8 +204,8 @@ public final class StationFlagProvider implements SceneObjectProvider {
     private static final BlockPos BOUNDS_MIN = new BlockPos(-7, -1, -7);
     private static final BlockPos BOUNDS_MAX = new BlockPos(8, 2, 8);
 
-    /** Name of the per-dimension {@link SavedCache} resolved yaws are persisted in. */
-    private static final String YAW_DATA_NAME = "bluemap3d_create_station_flags";
+    /** File name of the per-dimension {@link SavedCache} resolved yaws are persisted in. */
+    private static final String YAW_DATA_NAME = "station_flags.dat";
 
     /** Entry layout version of {@link #YAW_DATA_NAME}; see {@link #readYaw}. */
     private static final int YAW_DATA_VERSION = 1;
@@ -219,6 +220,12 @@ public final class StationFlagProvider implements SceneObjectProvider {
     /** Logged once, the same pattern every other cap in this addon uses. */
     private final AtomicBoolean capLogged = new AtomicBoolean(false);
 
+    private final CacheStore store;
+
+    public StationFlagProvider(CacheStore store) {
+        this.store = store;
+    }
+
     @Override
     public String id() {
         return "create_station_flags";
@@ -231,7 +238,7 @@ public final class StationFlagProvider implements SceneObjectProvider {
         }
 
         ResourceKey<Level> dimension = level.dimension();
-        LevelYaws yaws = yawCache.computeIfAbsent(level, StationFlagProvider::loadYaws);
+        LevelYaws yaws = yawCache.computeIfAbsent(level, this::loadYaws);
         List<GlobalStation> stations = new ArrayList<>();
         Set<UUID> stationIds = new HashSet<>();
         for (TrackGraph graph : Create.RAILWAYS.trackNetworks.values()) {
@@ -315,8 +322,8 @@ public final class StationFlagProvider implements SceneObjectProvider {
      * start. A restored yaw is replaced by the next fresh read like any other, and dropped
      * once its station leaves the railway graph.
      */
-    private static LevelYaws loadYaws(ServerLevel level) {
-        SavedCache saved = SavedCache.of(level, YAW_DATA_NAME, YAW_DATA_VERSION);
+    private LevelYaws loadYaws(ServerLevel level) {
+        SavedCache saved = store.open(level, YAW_DATA_NAME, YAW_DATA_VERSION);
         LevelYaws yaws = new LevelYaws(saved);
         saved.readEntries(StationFlagProvider::readYaw, entry -> yaws.entries.put(entry.getKey(), entry.getValue()));
         saved.writeWith(() -> writeYaws(yaws));
