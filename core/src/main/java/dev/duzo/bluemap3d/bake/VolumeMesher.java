@@ -400,13 +400,16 @@ public final class VolumeMesher {
                     + "describe it, using the largest component", attachment.model());
         }
 
-        return switch (attachment.motion()) {
-            case ModelAttachment.Spin spin -> new BakedMesh.Node(
+        ModelAttachment.Motion motion = attachment.motion();
+        if (motion instanceof ModelAttachment.Spin spin) {
+            return new BakedMesh.Node(
                     BakedMesh.KIND_SPIN, indexStart, indexCount,
                     pivotFor(spin.pivot(), matrix, attachment, volumePivot),
                     axisFor(spin.axis(), matrix),
                     spin.radius() / 16f * s, 0f, 0f);
-            case ModelAttachment.Oscillate oscillate -> new BakedMesh.Node(
+        }
+        if (motion instanceof ModelAttachment.Oscillate oscillate) {
+            return new BakedMesh.Node(
                     BakedMesh.KIND_OSCILLATE, indexStart, indexCount,
                     // No pivot to orbit or turn about: the offset is added straight to
                     // the baked position, so any wire value would do, and zero is the
@@ -418,37 +421,40 @@ public final class VolumeMesher {
                     // that conversion happens, and every caller passes period in that
                     // space regardless of what unit its own source figure started in.
                     oscillate.amplitude() / 16f * s, oscillate.period() / 16f * s, 0f);
-            case ModelAttachment.Orbit orbit -> {
-                // An orbit's node carries a displacement, not a point: the vector from
-                // the orbit's centre back to the part's own rest position, which is what
-                // the browser turns about the axis to get the offset. Deriving it here
-                // rather than in the browser is the whole point - the browser sees only
-                // an axis, and an axis alone does not say which way round the axis the
-                // part rests.
-                //
-                // transformDirection, so the attachment's own translation drops out and
-                // its rotation and scale do not: the pivot is given relative to the
-                // part's model origin, so the vector back from it is a direction through
-                // the attachment's frame, and its length is the orbit radius.
-                Vector3f offset = matrix.transformDirection(
-                        new Vector3f(orbit.pivot()).mul(-1f / 16f));
-                yield new BakedMesh.Node(
-                        BakedMesh.KIND_ORBIT, indexStart, indexCount,
-                        new float[]{offset.x, offset.y, offset.z},
-                        axisFor(orbit.axis(), matrix),
-                        // Written for a reader's benefit only - the browser reads the
-                        // radius straight off the vector above. See the Oscillate case
-                        // for why period is scaled here.
-                        offset.length(), orbit.period() / 16f * s, 0f);
-            }
-            case ModelAttachment.Rate rate -> new BakedMesh.Node(
+        }
+        if (motion instanceof ModelAttachment.Orbit orbit) {
+            // An orbit's node carries a displacement, not a point: the vector from
+            // the orbit's centre back to the part's own rest position, which is what
+            // the browser turns about the axis to get the offset. Deriving it here
+            // rather than in the browser is the whole point - the browser sees only
+            // an axis, and an axis alone does not say which way round the axis the
+            // part rests.
+            //
+            // transformDirection, so the attachment's own translation drops out and
+            // its rotation and scale do not: the pivot is given relative to the
+            // part's model origin, so the vector back from it is a direction through
+            // the attachment's frame, and its length is the orbit radius.
+            Vector3f offset = matrix.transformDirection(
+                    new Vector3f(orbit.pivot()).mul(-1f / 16f));
+            return new BakedMesh.Node(
+                    BakedMesh.KIND_ORBIT, indexStart, indexCount,
+                    new float[]{offset.x, offset.y, offset.z},
+                    axisFor(orbit.axis(), matrix),
+                    // Written for a reader's benefit only - the browser reads the
+                    // radius straight off the vector above. See the Oscillate case
+                    // for why period is scaled here.
+                    offset.length(), orbit.period() / 16f * s, 0f);
+        }
+        if (motion instanceof ModelAttachment.Rate rate) {
+            return new BakedMesh.Node(
                     BakedMesh.KIND_RATE, indexStart, indexCount,
                     pivotFor(rate.pivot(), matrix, attachment, volumePivot),
                     axisFor(rate.axis(), matrix),
                     // No radius or period: a constant rate is not a length, so the
                     // transform's scale has nothing to act on.
                     0f, 0f, rate.radiansPerSecond());
-        };
+        }
+        throw new IllegalStateException("Unhandled motion type " + motion.getClass().getName());
     }
 
     /**
