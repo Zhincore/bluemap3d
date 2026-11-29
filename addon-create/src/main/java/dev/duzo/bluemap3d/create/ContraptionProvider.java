@@ -3,6 +3,7 @@ package dev.duzo.bluemap3d.create;
 import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
+import com.simibubi.create.content.contraptions.ControlledContraptionEntity;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import com.simibubi.create.content.trains.entity.Train;
@@ -22,6 +23,7 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.util.Mth;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.entity.EntityTypeTest;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
@@ -41,6 +43,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -85,6 +88,32 @@ import java.util.function.Supplier;
  * (The railway graph earns its keep elsewhere in this addon too, for curved track discovery
  * - see {@link TrackCurves} and {@link CurvedTrackProvider} - a different problem again with
  * no entity to read a pose from.)
+ *
+ * <h2>Entity-path contraptions in unloaded chunks</h2>
+ * An entity goes away with its chunk, but the contraption has not: it is saved with the
+ * chunk and comes back when the chunk loads. So every entity-path contraption's last live
+ * snapshot - geometry supplier, geometry version, position, rotation - is cached per
+ * level under its object id, refreshed on every publish while its entity is live, and
+ * published from the cache while it is not. That keeps a windmill's sails on the map next
+ * to the cap {@link BearingProvider} keeps publishing for the same bearing.
+ *
+ * <p>A cached entry is kept for as long as the chunk its entity was last stored in is not
+ * loaded, or is loaded with its entities not yet read in; once both are true and the
+ * entity is still absent, the contraption was disassembled or left, and the entry is
+ * dropped. See {@link #cachedContraptions}. When the chunk loads again the live entity is
+ * published under the same id and its snapshot replaces the cached one.
+ *
+ * <p>A contraption turned by a bearing goes on turning while cached, by its last per-tick
+ * step times the game ticks elapsed since its last live sample - see {@link #recordSpin}
+ * and {@link ContraptionCache#rotationAt}. Game time rather than publishes, so the angle
+ * does not depend on the publish interval, and the browser's interpolation between two
+ * publishes sees the same advance it would for a live bearing. Everything else - pistons,
+ * pulleys, gantries, minecart contraptions - is published frozen at its last pose; their
+ * motion is not extrapolated.
+ *
+ * <p>The cache is bounded by {@link CreateConfig#MAX_CONTRAPTION_CACHE_ENTRIES}, least
+ * recently seen live first, and is held in memory only: after a restart a contraption
+ * appears once its chunk has loaded at least once.
  *
  * <h2>The transform, entity path</h2>
  * Create defines where a contraption's local block lands in the world in
@@ -394,6 +423,13 @@ public final class ContraptionProvider implements SceneObjectProvider {
      */
     private final Map<ServerLevel, Map<String, CarriageCache>> carriageCaches = new ConcurrentHashMap<>();
 
+    /**
+     * Per-contraption last live snapshot for the entity path, one map per level, keyed on
+     * the same object id the contraption is published under. See the class header and
+     * {@link #contraptionCacheOf}.
+     */
+    private final Map<ServerLevel, Map<String, ContraptionCache>> contraptionCaches = new ConcurrentHashMap<>();
+
     @Override
     public String id() {
         return "create_contraptions";
@@ -410,14 +446,75 @@ public final class ContraptionProvider implements SceneObjectProvider {
         List<? extends AbstractContraptionEntity> entities = level.getEntities(
                 EntityTypeTest.forClass(AbstractContraptionEntity.class),
                 e -> !(e instanceof CarriageContraptionEntity));
+        Map<String, ContraptionCache> cache = contraptionCacheOf(level);
+        long gameTime = level.getGameTime();
+        Set<String> live = new HashSet<>();
         for (AbstractContraptionEntity entity : entities) {
-            SceneObject object = toSceneObject(level, entity, maxBlocks);
+            String objectId = entityObjectId(level, entity);
+            live.add(objectId);
+            SceneObject object = toSceneObject(level, entity, maxBlocks, objectId, cache, gameTime);
             if (object != null) {
                 out.add(object);
             }
         }
+        out.addAll(cachedContraptions(level, cache, live, gameTime));
 
         out.addAll(trainCarriages(level, maxBlocks));
+        return out;
+    }
+
+    /**
+     * This level's unloaded-contraption cache, created on first use: access ordered, so
+     * {@link CreateConfig#MAX_CONTRAPTION_CACHE_ENTRIES} evicts whichever contraption was
+     * least recently seen live. Only ever read and written on the server thread, inside
+     * {@link #objects}, the same as {@link BearingProvider}'s pose cache.
+     */
+    private Map<String, ContraptionCache> contraptionCacheOf(ServerLevel level) {
+        return contraptionCaches.computeIfAbsent(level, l -> new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, ContraptionCache> eldest) {
+                return size() > CreateConfig.MAX_CONTRAPTION_CACHE_ENTRIES.get();
+            }
+        });
+    }
+
+    /**
+     * Publishes every cached contraption with no live entity this pass, for as long as its
+     * entity could still exist unseen - see the class header.
+     *
+     * <p>An entry is dropped once the chunk its entity was last stored in is loaded with its
+     * entities loaded too and the entity still is not there: the contraption was
+     * disassembled, destroyed or carried off while that chunk was loaded. Both checks are
+     * reads only - {@code getChunkNow} returns {@code null} rather than loading anything,
+     * and {@link ServerLevel#areEntitiesLoaded} only consults the entity manager's status
+     * map, which marks a chunk loaded in the same step that adds its entities to the level.
+     * The second check is what keeps a contraption on the map across the gap between its
+     * chunk loading and its entities being read in, which happens off-thread and later.
+     *
+     * <p>Iterated through a copy of the entry set, which in an access-ordered map does not
+     * count as an access: an unloaded contraption ages towards eviction from the moment it
+     * was last seen live, however often it is published from here.
+     */
+    private Collection<SceneObject> cachedContraptions(ServerLevel level, Map<String, ContraptionCache> cache,
+                                                       Set<String> live, long gameTime) {
+        if (cache.isEmpty()) {
+            return List.of();
+        }
+        List<SceneObject> out = new ArrayList<>();
+        for (Map.Entry<String, ContraptionCache> entry : new ArrayList<>(cache.entrySet())) {
+            String objectId = entry.getKey();
+            if (live.contains(objectId)) {
+                continue;
+            }
+            ContraptionCache cached = entry.getValue();
+            boolean chunkLoaded = level.getChunkSource().getChunkNow(cached.chunkX, cached.chunkZ) != null;
+            if (chunkLoaded && level.areEntitiesLoaded(ChunkPos.asLong(cached.chunkX, cached.chunkZ))) {
+                cache.remove(objectId);
+                continue;
+            }
+            out.add(sceneObjectOf(objectId, cached.volume, cached.version, cached.position,
+                    cached.rotationAt(gameTime), level.dimension()));
+        }
         return out;
     }
 
@@ -430,20 +527,28 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * that builds this list, so a live read would be safe - but a snapshot means the
      * position, rotation and version a single publish reports are all from one instant,
      * which a live read does not guarantee if a tick lands in between.
+     *
+     * <p>The same snapshot is written to {@code cache} under {@code objectId}, so the
+     * contraption can go on being published once its chunk unloads - see
+     * {@link #cachedContraptions}. A live entity with nothing to draw drops its entry
+     * instead, so a stale cached pose never stands in for one that is really there.
      */
-    private SceneObject toSceneObject(ServerLevel level, AbstractContraptionEntity entity,
-                                      int maxBlocks) {
+    private SceneObject toSceneObject(ServerLevel level, AbstractContraptionEntity entity, int maxBlocks,
+                                      String objectId, Map<String, ContraptionCache> cache, long gameTime) {
         if (entity.isRemoved()) {
             // Create discards a contraption entity when it disassembles. Nothing left to read.
+            cache.remove(objectId);
             return null;
         }
         Contraption contraption = entity.getContraption();
         if (contraption == null) {
             // The window between the entity existing and its contraption being attached.
+            cache.remove(objectId);
             return null;
         }
         CarriageGeometry geometry = buildGeometry(contraption, maxBlocks, entity.blockPosition());
         if (geometry == null) {
+            cache.remove(objectId);
             return null;
         }
 
@@ -451,17 +556,97 @@ public final class ContraptionProvider implements SceneObjectProvider {
         // what BlockVolume.of wants. Nothing to rebase.
         Vec3 position = entity.getAnchorVec().add(PIVOT);
         Quaternionf rotation = rotationOf(entity);
-        // The dimension goes in the id because a carriage spanning a portal exists as one
-        // entity per dimension, and those two entities are restored from a single shared
-        // serialised tag - so they carry the same uuid. Core keys objects on provider and
-        // id alone, so without this they would collide: one mesh, and the carriage
-        // flickering between two dimensions at the publish rate. Namespace included:
-        // two mods can both call a dimension "the_nether".
-        ResourceLocation dim = level.dimension().location();
-        String objectId = dim.getNamespace() + "/" + dim.getPath() + "/" + entity.getUUID();
         ResourceKey<Level> dimension = level.dimension();
 
+        ContraptionCache cached = cache.get(objectId);
+        if (cached == null) {
+            cached = new ContraptionCache();
+            cache.put(objectId, cached);
+        }
+        cached.volume = geometry.volume();
+        cached.version = geometry.version();
+        cached.position = position;
+        cached.rotation = rotation;
+        cached.sampledAtGameTime = gameTime;
+        // The entity's own chunk, not the one under the published position: the anchor
+        // plus PIVOT can sit across a chunk border from the entity, and the entity is
+        // stored, unloaded and loaded with the chunk it is actually in.
+        ChunkPos chunk = entity.chunkPosition();
+        cached.chunkX = chunk.x;
+        cached.chunkZ = chunk.z;
+        recordSpin(cached, entity, rotation);
+
         return sceneObjectOf(objectId, geometry.volume(), geometry.version(), position, rotation, dimension);
+    }
+
+    /**
+     * The object id of an entity-path contraption.
+     *
+     * <p>The dimension goes in the id because a carriage spanning a portal exists as one
+     * entity per dimension, and those two entities are restored from a single shared
+     * serialised tag - so they carry the same uuid. Core keys objects on provider and id
+     * alone, so without this they would collide: one mesh, and the carriage flickering
+     * between two dimensions at the publish rate. Namespace included: two mods can both
+     * call a dimension "the_nether".
+     */
+    private static String entityObjectId(ServerLevel level, AbstractContraptionEntity entity) {
+        ResourceLocation dim = level.dimension().location();
+        return dim.getNamespace() + "/" + dim.getPath() + "/" + entity.getUUID();
+    }
+
+    /**
+     * Records the per-tick rotation step a cached contraption is turned by while its chunk
+     * is unloaded, or none.
+     *
+     * <p>Only a {@link ControlledContraptionEntity} with a rotation axis turns: a bearing,
+     * windmill or clockwork hand. Its {@code getAngle(partialTicks)} returns {@code angle}
+     * at 1 and {@code prevAngle} at 0 ({@code AngleHelper.angleLerp} at zero is its start
+     * value), and its {@code tickContraption} sets {@code prevAngle = angle} before the
+     * bearing's block entity, which ticks after entities, sets the new {@code angle}. So by
+     * the time core publishes, at the end of the server tick, the two samples are exactly
+     * one tick's advance apart - the same difference Create keeps in its {@code protected}
+     * {@code angleDelta}, which has no getter. {@link Mth#wrapDegrees} folds the one tick in
+     * every turn where the bearing takes {@code angle % 360} back to the real advance. A
+     * stalled or idle bearing has {@code angle == prevAngle}, so its step is zero and it is
+     * kept frozen.
+     *
+     * <p>The magnitude comes from those two angles, exact to the float, rather than from
+     * the rotations: recovering a fraction of a degree from the difference of two float
+     * quaternions loses most of its precision, and the error then accumulates every tick.
+     * Only the direction is read off the rotations, as the sign of
+     * {@code rotation(1) * rotation(0)^-1} about the axis. That keeps the step in whatever
+     * handedness {@code VecHelper.rotate} uses, with no assumption about it, so it is
+     * guaranteed to turn the same way {@link #rotationOf} already sees the contraption turn.
+     *
+     * <p>Pistons, pulleys and gantries carry a null axis, and a minecart contraption is not
+     * a controlled one at all; they get no step and are published at their last pose.
+     */
+    private void recordSpin(ContraptionCache cached, AbstractContraptionEntity entity, Quaternionf current) {
+        cached.stepRadians = 0f;
+        if (!(entity instanceof ControlledContraptionEntity controlled)) {
+            return;
+        }
+        Direction.Axis axis = controlled.getRotationAxis();
+        if (axis == null) {
+            return;
+        }
+        float degrees = Mth.wrapDegrees(controlled.getAngle(1f) - controlled.getAngle(0f));
+        if (degrees == 0f || !Float.isFinite(degrees)) {
+            return;
+        }
+        Vector3f unit = new Vector3f(
+                axis == Direction.Axis.X ? 1f : 0f,
+                axis == Direction.Axis.Y ? 1f : 0f,
+                axis == Direction.Axis.Z ? 1f : 0f);
+        Quaternionf step = new Quaternionf(current).mul(rotationOf(entity, 0f).conjugate());
+        // A quaternion and its negation are the same rotation, and which one rotationOf's
+        // matrix conversion produces is arbitrary, so the sign of w is folded in.
+        float along = (step.x * unit.x + step.y * unit.y + step.z * unit.z) * Math.signum(step.w);
+        if (along == 0f) {
+            return;
+        }
+        cached.stepAxis.set(unit);
+        cached.stepRadians = Math.copySign((float) Math.toRadians(Math.abs(degrees)), along);
     }
 
     /**
@@ -791,10 +976,15 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * every other contraption in the level with it.
      */
     private Quaternionf rotationOf(AbstractContraptionEntity entity) {
+        return rotationOf(entity, 1f);
+    }
+
+    /** {@link #rotationOf(AbstractContraptionEntity)} at any partial tick. */
+    private Quaternionf rotationOf(AbstractContraptionEntity entity, float partialTicks) {
         try {
-            Vec3 x = entity.applyRotation(UNIT_X, 1f);
-            Vec3 y = entity.applyRotation(UNIT_Y, 1f);
-            Vec3 z = entity.applyRotation(UNIT_Z, 1f);
+            Vec3 x = entity.applyRotation(UNIT_X, partialTicks);
+            Vec3 y = entity.applyRotation(UNIT_Y, partialTicks);
+            Vec3 z = entity.applyRotation(UNIT_Z, partialTicks);
             // JOML's nine-float constructor reads column by column, and the images of the
             // basis vectors are the columns. Transposing this gives the inverse rotation,
             // which looks entirely plausible on a windmill and is wrong on everything else.
@@ -1052,9 +1242,46 @@ public final class ContraptionProvider implements SceneObjectProvider {
         return matrix;
     }
 
-    /** Drops all cached carriage geometry. Called when the server stops so levels are not held alive. */
+    /** Drops all cached carriage and contraption state. Called when the server stops so levels are not held alive. */
     public void clear() {
         carriageCaches.clear();
+        contraptionCaches.clear();
+    }
+
+    /**
+     * One entity-path contraption's last live snapshot, in the {@link #contraptionCaches}
+     * map. Mutable and reused in place, so the cache's access order stays tied to one object
+     * per contraption.
+     */
+    private static final class ContraptionCache {
+        Supplier<BlockVolume> volume;
+        long version;
+        Vec3 position;
+        Quaternionf rotation;
+        /** Game time {@link #rotation} was sampled at. */
+        long sampledAtGameTime;
+        /** The chunk the entity was stored in when last seen. */
+        int chunkX;
+        int chunkZ;
+        /** World-space axis and signed angle of one tick's rotation; zero for no spin. */
+        final Vector3f stepAxis = new Vector3f(0f, 1f, 0f);
+        float stepRadians;
+
+        /**
+         * The last live rotation, turned on by one step per game tick since it was sampled.
+         * The step is a rotation about the contraption's own fixed axis, so applying it
+         * after the sampled rotation continues from exactly that pose. The tick count is
+         * taken modulo a whole turn in double precision, so an entry cached for hours
+         * stays as accurate as one cached for seconds.
+         */
+        Quaternionf rotationAt(long gameTime) {
+            long elapsed = gameTime - sampledAtGameTime;
+            if (stepRadians == 0f || elapsed <= 0) {
+                return rotation;
+            }
+            double angle = ((double) stepRadians * elapsed) % (2.0 * Math.PI);
+            return new Quaternionf().rotationAxis((float) angle, stepAxis).mul(rotation);
+        }
     }
 
     /** One carriage's baked geometry, in the {@link #carriageCaches} map. Mutable and reused in place. */

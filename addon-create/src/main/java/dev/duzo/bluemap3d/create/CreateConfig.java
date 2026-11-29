@@ -33,6 +33,9 @@ public final class CreateConfig {
     /** Ceiling on how many bearing poses {@link BearingProvider} remembers per level. */
     public static final ForgeConfigSpec.IntValue MAX_BEARING_CACHE_ENTRIES;
 
+    /** Ceiling on how many contraption snapshots {@link ContraptionProvider} remembers per level. */
+    public static final ForgeConfigSpec.IntValue MAX_CONTRAPTION_CACHE_ENTRIES;
+
     /** Whether to draw the train station flag. See {@link StationFlagProvider}. */
     public static final ForgeConfigSpec.BooleanValue STATION_FLAGS;
 
@@ -127,6 +130,22 @@ public final class CreateConfig {
                         "cache from whatever actually loads, so this is a memory ceiling, not a",
                         "correctness knob.")
                 .defineInRange("maxBearingCacheEntries", 4096, 1, 1_000_000);
+
+        builder.pop();
+
+        builder.comment("Bearings, windmills, pistons, pulleys, gantries and minecart contraptions",
+                        "exist only as entities, which go away when their chunk unloads.")
+                .push("contraptions");
+
+        MAX_CONTRAPTION_CACHE_ENTRIES = builder
+                .comment("A contraption in an unloaded chunk has no entity, so it cannot be read",
+                        "there - this addon instead remembers its last known pose and keeps",
+                        "publishing that until its chunk loads again, still turning at its last",
+                        "rate if a bearing drives it. This bounds how many of those remembered",
+                        "contraptions are kept at once; the least recently seen ones are dropped",
+                        "first once the ceiling is hit. A restart rebuilds the cache from whatever",
+                        "actually loads, so this is a memory ceiling, not a correctness knob.")
+                .defineInRange("maxContraptionCacheEntries", 1024, 1, 1_000_000);
 
         builder.pop();
 
