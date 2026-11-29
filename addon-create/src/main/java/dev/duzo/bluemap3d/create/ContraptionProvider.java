@@ -17,6 +17,10 @@ import dev.duzo.bluemap3d.api.SceneObject;
 import dev.duzo.bluemap3d.api.SceneObjectProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.DoubleTag;
+import net.minecraft.nbt.FloatTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceKey;
@@ -104,16 +108,31 @@ import java.util.function.Supplier;
  * published under the same id and its snapshot replaces the cached one.
  *
  * <p>A contraption turned by a bearing goes on turning while cached, by its last per-tick
- * step times the game ticks elapsed since its last live sample - see {@link #recordSpin}
- * and {@link ContraptionCache#rotationAt}. Game time rather than publishes, so the angle
+ * step times the game ticks elapsed since its last live sample - see {@link #spinOf}
+ * and {@link Pose#rotationAt}. Game time rather than publishes, so the angle
  * does not depend on the publish interval, and the browser's interpolation between two
  * publishes sees the same advance it would for a live bearing. Everything else - pistons,
  * pulleys, gantries, minecart contraptions - is published frozen at its last pose; their
  * motion is not extrapolated.
  *
  * <p>The cache is bounded by {@link CreateConfig#MAX_CONTRAPTION_CACHE_ENTRIES}, least
- * recently seen live first, and is held in memory only: after a restart a contraption
- * appears once its chunk has loaded at least once.
+ * recently seen live first.
+ *
+ * <h2>Across restarts</h2>
+ * The cache is persisted per dimension as a {@link SavedCache}, written with the world's
+ * own saves, and read back on a level's first publish after start - see
+ * {@link #loadContraptions}. Each entry keeps its object id, position, rotation, spin axis
+ * and step, entity chunk, sample game time, geometry version, and the contraption's type
+ * and block list in Create's own format, which is what rebuilds its geometry through the
+ * same {@link #buildGeometry} a live contraption goes through. Game time is saved with the
+ * world, so a restored windmill turns on from exactly where its last sample predicts. A
+ * restored entry is then kept or dropped by the same rule as any other, so a contraption
+ * taken apart while the server was down disappears once its chunk next loads.
+ *
+ * <p>The saved sample is only replaced, and the data only marked dirty, when a restart
+ * would otherwise restore something visibly different - see {@link #differsFromSaved}.
+ * Because the extrapolation reproduces a steadily turning bearing from one sample, a
+ * windmill is not re-saved on every publish.
  *
  * <h2>The transform, entity path</h2>
  * Create defines where a contraption's local block lands in the world in
@@ -208,6 +227,31 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * until its contraption next changed.
      */
     private static final long GEOMETRY_REVISION = 3L;
+
+    /** Name of the per-dimension {@link SavedCache} the contraption cache is persisted in. */
+    private static final String CONTRAPTION_DATA_NAME = "bluemap3d_create_contraptions";
+
+    /** Entry layout version of {@link #CONTRAPTION_DATA_NAME}; see {@link #readContraption}. */
+    private static final int CONTRAPTION_DATA_VERSION = 1;
+
+    /** How far a live contraption may move from its saved sample before it is re-saved. */
+    private static final double SAVE_POSITION_TOLERANCE_SQR = 1.0e-4;
+
+    /**
+     * How far a live per-tick step may differ from the saved one before it is re-saved. A
+     * steady bearing's step is not bit-identical from tick to tick: {@code angle % 360} in
+     * float rounds differently at different angles, by up to about {@code 1e-6} radians.
+     * What noise gets through accumulates into the rotation, which
+     * {@link #SAVE_ROTATION_TOLERANCE_DEGREES} then catches.
+     */
+    private static final double SAVE_STEP_TOLERANCE_RADIANS = 1.0e-5;
+
+    /** How far a live rotation may drift from the saved sample's extrapolation before it is re-saved. */
+    private static final double SAVE_ROTATION_TOLERANCE_DEGREES = 0.5;
+
+    /** {@link #SAVE_ROTATION_TOLERANCE_DEGREES} as a bound on the dot product of two unit quaternions. */
+    private static final double SAVE_ROTATION_TOLERANCE_DOT =
+            Math.cos(Math.toRadians(SAVE_ROTATION_TOLERANCE_DEGREES) / 2.0);
 
     // Create's own two bogey BLOCKS. These are block ids, not block entity type ids, and
     // the difference has already cost one debugging session: Create registers a single
@@ -426,9 +470,9 @@ public final class ContraptionProvider implements SceneObjectProvider {
     /**
      * Per-contraption last live snapshot for the entity path, one map per level, keyed on
      * the same object id the contraption is published under. See the class header and
-     * {@link #contraptionCacheOf}.
+     * {@link #loadContraptions}.
      */
-    private final Map<ServerLevel, Map<String, ContraptionCache>> contraptionCaches = new ConcurrentHashMap<>();
+    private final Map<ServerLevel, LevelContraptions> contraptionCaches = new ConcurrentHashMap<>();
 
     @Override
     public String id() {
@@ -446,7 +490,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
         List<? extends AbstractContraptionEntity> entities = level.getEntities(
                 EntityTypeTest.forClass(AbstractContraptionEntity.class),
                 e -> !(e instanceof CarriageContraptionEntity));
-        Map<String, ContraptionCache> cache = contraptionCacheOf(level);
+        LevelContraptions cache = contraptionCaches.computeIfAbsent(level, l -> loadContraptions(l, maxBlocks));
         long gameTime = level.getGameTime();
         Set<String> live = new HashSet<>();
         for (AbstractContraptionEntity entity : entities) {
@@ -464,18 +508,113 @@ public final class ContraptionProvider implements SceneObjectProvider {
     }
 
     /**
-     * This level's unloaded-contraption cache, created on first use: access ordered, so
-     * {@link CreateConfig#MAX_CONTRAPTION_CACHE_ENTRIES} evicts whichever contraption was
-     * least recently seen live. Only ever read and written on the server thread, inside
-     * {@link #objects}, the same as {@link BearingProvider}'s pose cache.
+     * This level's unloaded-contraption cache, filled from its {@link SavedCache} - see the
+     * class header. Runs once per level per server start, on the first publish.
+     *
+     * <p>Every saved contraption is rebuilt here through {@link Contraption#fromNBT} and
+     * {@link #buildGeometry}, the same pair a cold carriage goes through in
+     * {@link #refreshCarriage}, so a restored contraption meshes exactly as a live one does.
+     * The geometry version is the one that rebuild computes, not the saved one, so a release
+     * that bumps {@link #GEOMETRY_REVISION} re-meshes restored contraptions too; a mismatch
+     * marks the data dirty so the file catches up. A block whose mod is gone reads back as
+     * air ({@code NbtUtils.readBlockState}), and a contraption type whose mod is gone throws
+     * in {@code fromNBT}, which skips that entry - see {@link SavedCache#readEntries}.
+     *
+     * <p>Entries are saved eldest first, so reading them back into the bounded map keeps the
+     * most recently seen ones when the ceiling has been lowered since.
      */
-    private Map<String, ContraptionCache> contraptionCacheOf(ServerLevel level) {
-        return contraptionCaches.computeIfAbsent(level, l -> new LinkedHashMap<>(16, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<String, ContraptionCache> eldest) {
-                return size() > CreateConfig.MAX_CONTRAPTION_CACHE_ENTRIES.get();
+    private LevelContraptions loadContraptions(ServerLevel level, int maxBlocks) {
+        SavedCache saved = SavedCache.of(level, CONTRAPTION_DATA_NAME, CONTRAPTION_DATA_VERSION);
+        LevelContraptions cache = new LevelContraptions(saved);
+        saved.readEntries(tag -> readContraption(level, maxBlocks, tag), entry -> {
+            cache.entries.put(entry.getKey(), entry.getValue());
+            if (entry.getValue().version != entry.getValue().storedVersion) {
+                saved.setDirty();
             }
         });
+        saved.writeWith(() -> writeContraptions(cache));
+        return cache;
+    }
+
+    /** One saved entry, or {@code null} if any field is missing or unusable. */
+    private static Map.Entry<String, ContraptionCache> readContraption(ServerLevel level, int maxBlocks,
+                                                                     CompoundTag tag) {
+        String objectId = tag.getString("Id");
+        ListTag pos = tag.getList("Pos", Tag.TAG_DOUBLE);
+        ListTag rot = tag.getList("Rot", Tag.TAG_FLOAT);
+        ListTag axis = tag.getList("Axis", Tag.TAG_FLOAT);
+        if (objectId.isEmpty() || pos.size() != 3 || rot.size() != 4 || axis.size() != 3
+                || !tag.contains("Step", Tag.TAG_FLOAT)
+                || !tag.contains("ChunkX", Tag.TAG_INT) || !tag.contains("ChunkZ", Tag.TAG_INT)
+                || !tag.contains("Time", Tag.TAG_LONG) || !tag.contains("GeometryVersion", Tag.TAG_LONG)
+                || !tag.contains("Contraption", Tag.TAG_COMPOUND)) {
+            return null;
+        }
+        Quaternionf rotation = new Quaternionf(rot.getFloat(0), rot.getFloat(1), rot.getFloat(2), rot.getFloat(3));
+        Vector3f stepAxis = new Vector3f(axis.getFloat(0), axis.getFloat(1), axis.getFloat(2));
+        float stepRadians = tag.getFloat("Step");
+        if (!rotation.isFinite() || rotation.lengthSquared() == 0f || !stepAxis.isFinite()
+                || !Float.isFinite(stepRadians)) {
+            return null;
+        }
+
+        CompoundTag contraptionTag = tag.getCompound("Contraption");
+        Contraption contraption = Contraption.fromNBT(level, contraptionTag, false);
+        CarriageGeometry geometry = buildGeometry(contraption, maxBlocks, "saved contraption " + objectId);
+        if (geometry == null) {
+            return null;
+        }
+
+        Pose pose = new Pose(new Vec3(pos.getDouble(0), pos.getDouble(1), pos.getDouble(2)),
+                rotation.normalize(), new Spin(stepAxis, stepRadians), tag.getLong("Time"),
+                tag.getInt("ChunkX"), tag.getInt("ChunkZ"));
+        ContraptionCache cached = new ContraptionCache();
+        cached.volume = geometry.volume();
+        cached.version = geometry.version();
+        cached.pose = pose;
+        cached.savedPose = pose;
+        cached.savedVersion = geometry.version();
+        cached.storedVersion = tag.getLong("GeometryVersion");
+        cached.contraptionTag = contraptionTag;
+        return Map.entry(objectId, cached);
+    }
+
+    /** Every entry with a saved sample, eldest first. See {@link #readContraption} for the layout. */
+    private static ListTag writeContraptions(LevelContraptions cache) {
+        ListTag list = new ListTag();
+        for (Map.Entry<String, ContraptionCache> entry : cache.entries.entrySet()) {
+            ContraptionCache cached = entry.getValue();
+            Pose pose = cached.savedPose;
+            if (pose == null || cached.contraptionTag == null) {
+                continue;
+            }
+            CompoundTag tag = new CompoundTag();
+            tag.putString("Id", entry.getKey());
+            ListTag pos = new ListTag();
+            pos.add(DoubleTag.valueOf(pose.position().x));
+            pos.add(DoubleTag.valueOf(pose.position().y));
+            pos.add(DoubleTag.valueOf(pose.position().z));
+            tag.put("Pos", pos);
+            ListTag rot = new ListTag();
+            rot.add(FloatTag.valueOf(pose.rotation().x));
+            rot.add(FloatTag.valueOf(pose.rotation().y));
+            rot.add(FloatTag.valueOf(pose.rotation().z));
+            rot.add(FloatTag.valueOf(pose.rotation().w));
+            tag.put("Rot", rot);
+            ListTag axis = new ListTag();
+            axis.add(FloatTag.valueOf(pose.spin().axis().x));
+            axis.add(FloatTag.valueOf(pose.spin().axis().y));
+            axis.add(FloatTag.valueOf(pose.spin().axis().z));
+            tag.put("Axis", axis);
+            tag.putFloat("Step", pose.spin().radiansPerTick());
+            tag.putInt("ChunkX", pose.chunkX());
+            tag.putInt("ChunkZ", pose.chunkZ());
+            tag.putLong("Time", pose.sampledAtGameTime());
+            tag.putLong("GeometryVersion", cached.savedVersion);
+            tag.put("Contraption", cached.contraptionTag);
+            list.add(tag);
+        }
+        return list;
     }
 
     /**
@@ -495,25 +634,26 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * count as an access: an unloaded contraption ages towards eviction from the moment it
      * was last seen live, however often it is published from here.
      */
-    private Collection<SceneObject> cachedContraptions(ServerLevel level, Map<String, ContraptionCache> cache,
+    private Collection<SceneObject> cachedContraptions(ServerLevel level, LevelContraptions cache,
                                                        Set<String> live, long gameTime) {
-        if (cache.isEmpty()) {
+        if (cache.entries.isEmpty()) {
             return List.of();
         }
         List<SceneObject> out = new ArrayList<>();
-        for (Map.Entry<String, ContraptionCache> entry : new ArrayList<>(cache.entrySet())) {
+        for (Map.Entry<String, ContraptionCache> entry : new ArrayList<>(cache.entries.entrySet())) {
             String objectId = entry.getKey();
             if (live.contains(objectId)) {
                 continue;
             }
             ContraptionCache cached = entry.getValue();
-            boolean chunkLoaded = level.getChunkSource().getChunkNow(cached.chunkX, cached.chunkZ) != null;
-            if (chunkLoaded && level.areEntitiesLoaded(ChunkPos.asLong(cached.chunkX, cached.chunkZ))) {
+            Pose pose = cached.pose;
+            boolean chunkLoaded = level.getChunkSource().getChunkNow(pose.chunkX(), pose.chunkZ()) != null;
+            if (chunkLoaded && level.areEntitiesLoaded(ChunkPos.asLong(pose.chunkX(), pose.chunkZ()))) {
                 cache.remove(objectId);
                 continue;
             }
-            out.add(sceneObjectOf(objectId, cached.volume, cached.version, cached.position,
-                    cached.rotationAt(gameTime), level.dimension()));
+            out.add(sceneObjectOf(objectId, cached.volume, cached.version, pose.position(),
+                    pose.rotationAt(gameTime), level.dimension()));
         }
         return out;
     }
@@ -532,9 +672,14 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * contraption can go on being published once its chunk unloads - see
      * {@link #cachedContraptions}. A live entity with nothing to draw drops its entry
      * instead, so a stale cached pose never stands in for one that is really there.
+     *
+     * <p>The saved sample only moves when {@link #differsFromSaved} says a restart would
+     * otherwise restore the wrong thing, and only then is the data marked dirty. The
+     * contraption's blocks are serialised for it only when the geometry version has moved
+     * since they last were, which for most contraptions is once.
      */
     private SceneObject toSceneObject(ServerLevel level, AbstractContraptionEntity entity, int maxBlocks,
-                                      String objectId, Map<String, ContraptionCache> cache, long gameTime) {
+                                      String objectId, LevelContraptions cache, long gameTime) {
         if (entity.isRemoved()) {
             // Create discards a contraption entity when it disassembles. Nothing left to read.
             cache.remove(objectId);
@@ -558,25 +703,72 @@ public final class ContraptionProvider implements SceneObjectProvider {
         Quaternionf rotation = rotationOf(entity);
         ResourceKey<Level> dimension = level.dimension();
 
-        ContraptionCache cached = cache.get(objectId);
-        if (cached == null) {
-            cached = new ContraptionCache();
-            cache.put(objectId, cached);
-        }
-        cached.volume = geometry.volume();
-        cached.version = geometry.version();
-        cached.position = position;
-        cached.rotation = rotation;
-        cached.sampledAtGameTime = gameTime;
         // The entity's own chunk, not the one under the published position: the anchor
         // plus PIVOT can sit across a chunk border from the entity, and the entity is
         // stored, unloaded and loaded with the chunk it is actually in.
         ChunkPos chunk = entity.chunkPosition();
-        cached.chunkX = chunk.x;
-        cached.chunkZ = chunk.z;
-        recordSpin(cached, entity, rotation);
+        Pose pose = new Pose(position, rotation, spinOf(entity, rotation), gameTime, chunk.x, chunk.z);
+
+        ContraptionCache cached = cache.entries.get(objectId);
+        if (cached == null) {
+            cached = new ContraptionCache();
+            cache.entries.put(objectId, cached);
+        }
+        cached.volume = geometry.volume();
+        cached.version = geometry.version();
+        cached.pose = pose;
+        if (differsFromSaved(cached, pose, geometry.version())) {
+            if (cached.contraptionTag == null || cached.savedVersion != geometry.version()) {
+                cached.contraptionTag = geometryTagOf(contraption);
+            }
+            cached.savedPose = pose;
+            cached.savedVersion = geometry.version();
+            cache.saved.setDirty();
+        }
 
         return sceneObjectOf(objectId, geometry.volume(), geometry.version(), position, rotation, dimension);
+    }
+
+    /**
+     * Whether a restart restoring {@code cached}'s saved sample would restore something
+     * other than {@code live}: different blocks, chunk, axis or position, a step outside
+     * {@link #SAVE_STEP_TOLERANCE_RADIANS}, or a rotation the saved sample's own
+     * extrapolation no longer predicts to within {@link #SAVE_ROTATION_TOLERANCE_DEGREES}.
+     * A bearing turning steadily stays within both for many minutes on one sample, so it
+     * is not re-saved every publish.
+     */
+    private static boolean differsFromSaved(ContraptionCache cached, Pose live, long version) {
+        Pose saved = cached.savedPose;
+        if (saved == null || cached.contraptionTag == null || cached.savedVersion != version
+                || saved.chunkX() != live.chunkX() || saved.chunkZ() != live.chunkZ()
+                || !saved.spin().axis().equals(live.spin().axis())
+                || Math.abs(saved.spin().radiansPerTick() - live.spin().radiansPerTick()) > SAVE_STEP_TOLERANCE_RADIANS
+                || saved.position().distanceToSqr(live.position()) > SAVE_POSITION_TOLERANCE_SQR) {
+            return true;
+        }
+        Quaternionf predicted = saved.rotationAt(live.sampledAtGameTime());
+        return Math.abs(predicted.dot(live.rotation())) < SAVE_ROTATION_TOLERANCE_DOT;
+    }
+
+    /**
+     * The part of {@link Contraption#writeNBT} that {@link Contraption#fromNBT} needs to
+     * give {@link #buildGeometry} the same input again: the type, and the block list with
+     * each block's saved data and update tag. Inventories, actors and the rest are left
+     * out; {@code readNBT} reads every one of those as optional. {@code null} if the
+     * contraption cannot be written, which leaves it out of the saved data.
+     */
+    private static CompoundTag geometryTagOf(Contraption contraption) {
+        try {
+            CompoundTag full = contraption.writeNBT(false);
+            CompoundTag tag = new CompoundTag();
+            tag.putString("Type", full.getString("Type"));
+            tag.put("Blocks", full.getCompound("Blocks"));
+            return tag;
+        } catch (RuntimeException e) {
+            LOGGER.debug("Could not serialise a contraption for saving; it will not survive a restart. {}",
+                    e.toString());
+            return null;
+        }
     }
 
     /**
@@ -595,8 +787,8 @@ public final class ContraptionProvider implements SceneObjectProvider {
     }
 
     /**
-     * Records the per-tick rotation step a cached contraption is turned by while its chunk
-     * is unloaded, or none.
+     * The per-tick rotation step a cached contraption is turned by while its chunk is
+     * unloaded, or {@link Spin#NONE}.
      *
      * <p>Only a {@link ControlledContraptionEntity} with a rotation axis turns: a bearing,
      * windmill or clockwork hand. Its {@code getAngle(partialTicks)} returns {@code angle}
@@ -621,18 +813,17 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * <p>Pistons, pulleys and gantries carry a null axis, and a minecart contraption is not
      * a controlled one at all; they get no step and are published at their last pose.
      */
-    private void recordSpin(ContraptionCache cached, AbstractContraptionEntity entity, Quaternionf current) {
-        cached.stepRadians = 0f;
+    private Spin spinOf(AbstractContraptionEntity entity, Quaternionf current) {
         if (!(entity instanceof ControlledContraptionEntity controlled)) {
-            return;
+            return Spin.NONE;
         }
         Direction.Axis axis = controlled.getRotationAxis();
         if (axis == null) {
-            return;
+            return Spin.NONE;
         }
         float degrees = Mth.wrapDegrees(controlled.getAngle(1f) - controlled.getAngle(0f));
         if (degrees == 0f || !Float.isFinite(degrees)) {
-            return;
+            return Spin.NONE;
         }
         Vector3f unit = new Vector3f(
                 axis == Direction.Axis.X ? 1f : 0f,
@@ -643,10 +834,9 @@ public final class ContraptionProvider implements SceneObjectProvider {
         // matrix conversion produces is arbitrary, so the sign of w is folded in.
         float along = (step.x * unit.x + step.y * unit.y + step.z * unit.z) * Math.signum(step.w);
         if (along == 0f) {
-            return;
+            return Spin.NONE;
         }
-        cached.stepAxis.set(unit);
-        cached.stepRadians = Math.copySign((float) Math.toRadians(Math.abs(degrees)), along);
+        return new Spin(unit, Math.copySign((float) Math.toRadians(Math.abs(degrees)), along));
     }
 
     /**
@@ -1249,38 +1439,81 @@ public final class ContraptionProvider implements SceneObjectProvider {
     }
 
     /**
-     * One entity-path contraption's last live snapshot, in the {@link #contraptionCaches}
-     * map. Mutable and reused in place, so the cache's access order stays tied to one object
-     * per contraption.
+     * One level's entity-path contraption cache and the {@link SavedCache} it is persisted
+     * through. Access ordered, so {@link CreateConfig#MAX_CONTRAPTION_CACHE_ENTRIES} evicts
+     * whichever contraption was least recently seen live. Only ever read and written on the
+     * server thread, the same as {@link BearingProvider}'s pose cache.
+     */
+    private static final class LevelContraptions {
+        final SavedCache saved;
+        final Map<String, ContraptionCache> entries;
+
+        LevelContraptions(SavedCache saved) {
+            this.saved = saved;
+            this.entries = new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, ContraptionCache> eldest) {
+                    boolean evict = size() > CreateConfig.MAX_CONTRAPTION_CACHE_ENTRIES.get();
+                    if (evict) {
+                        saved.setDirty();
+                    }
+                    return evict;
+                }
+            };
+        }
+
+        void remove(String objectId) {
+            if (entries.remove(objectId) != null) {
+                saved.setDirty();
+            }
+        }
+    }
+
+    /**
+     * One entity-path contraption's last live snapshot, in a {@link LevelContraptions}, plus
+     * the sample last marked for saving. Mutable and reused in place, so the cache's access
+     * order stays tied to one object per contraption.
      */
     private static final class ContraptionCache {
         Supplier<BlockVolume> volume;
         long version;
-        Vec3 position;
-        Quaternionf rotation;
-        /** Game time {@link #rotation} was sampled at. */
-        long sampledAtGameTime;
-        /** The chunk the entity was stored in when last seen. */
-        int chunkX;
-        int chunkZ;
-        /** World-space axis and signed angle of one tick's rotation; zero for no spin. */
-        final Vector3f stepAxis = new Vector3f(0f, 1f, 0f);
-        float stepRadians;
+        /** The latest live sample; what an unloaded contraption is published from. */
+        Pose pose;
+        /** The sample a world save writes; see {@link #differsFromSaved}. */
+        Pose savedPose;
+        long savedVersion;
+        /** The version read from disk, kept only to notice it differs from the rebuilt one. */
+        long storedVersion;
+        /** The blocks {@link #savedVersion} was built from, as {@link #geometryTagOf} writes them. */
+        CompoundTag contraptionTag;
+    }
+
+    /**
+     * One tick's rotation of a bearing-driven contraption: a world-space unit axis and a
+     * signed angle.
+     */
+    private record Spin(Vector3f axis, float radiansPerTick) {
+        static final Spin NONE = new Spin(new Vector3f(0f, 1f, 0f), 0f);
+    }
+
+    /** A contraption's pose at one game time, and the chunk its entity was in. Never mutated. */
+    private record Pose(Vec3 position, Quaternionf rotation, Spin spin, long sampledAtGameTime,
+                        int chunkX, int chunkZ) {
 
         /**
-         * The last live rotation, turned on by one step per game tick since it was sampled.
+         * The sampled rotation, turned on by one step per game tick since it was sampled.
          * The step is a rotation about the contraption's own fixed axis, so applying it
          * after the sampled rotation continues from exactly that pose. The tick count is
-         * taken modulo a whole turn in double precision, so an entry cached for hours
-         * stays as accurate as one cached for seconds.
+         * taken modulo a whole turn in double precision, so a pose sampled hours ago stays
+         * as accurate as one sampled seconds ago.
          */
         Quaternionf rotationAt(long gameTime) {
             long elapsed = gameTime - sampledAtGameTime;
-            if (stepRadians == 0f || elapsed <= 0) {
+            if (spin.radiansPerTick() == 0f || elapsed <= 0) {
                 return rotation;
             }
-            double angle = ((double) stepRadians * elapsed) % (2.0 * Math.PI);
-            return new Quaternionf().rotationAxis((float) angle, stepAxis).mul(rotation);
+            double angle = ((double) spin.radiansPerTick() * elapsed) % (2.0 * Math.PI);
+            return new Quaternionf().rotationAxis((float) angle, spin.axis()).mul(rotation);
         }
     }
 

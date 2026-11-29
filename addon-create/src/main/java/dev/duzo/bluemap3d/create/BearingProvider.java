@@ -8,6 +8,9 @@ import dev.duzo.bluemap3d.api.SceneObjectProvider;
 import net.createmod.catnip.math.AngleHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -115,7 +118,11 @@ import java.util.concurrent.atomic.AtomicInteger;
  *   tick, so its angle cannot advance. This provider keeps a per-level, per-position cache
  *   of the last known pose and keeps publishing it, frozen, while the chunk is unloaded -
  *   which is exactly what the game would show if you flew there and loaded the chunk
- *   yourself. No pop-in, no pop-out, no re-bake churn from ordinary chunk traffic.</li>
+ *   yourself. No pop-in, no pop-out, no re-bake churn from ordinary chunk traffic. The
+ *   cache is persisted per dimension as a {@link SavedCache} and read back on a level's
+ *   first publish, so caps come back after a restart together with the sails
+ *   {@link ContraptionProvider} restores - see {@link #loadPoses}. It is only marked dirty
+ *   when what a restart would draw changes, see {@link #restoreKey}.</li>
  *   <li><b>Discovery is spread over {@link #SLICE_COUNT} publishes.</b> Each publish scans
  *   {@code loadedChunks / SLICE_COUNT} chunks, round-robin, so a full sweep of every loaded
  *   chunk completes roughly every {@code SLICE_COUNT} publishes rather than every one. A
@@ -181,9 +188,15 @@ public final class BearingProvider implements SceneObjectProvider {
     /** Minimum time between accepting a new baked pose for one bearing. See the class header. */
     private static final long MIN_REBAKE_INTERVAL_MILLIS = 5_000L;
 
+    /** Name of the per-dimension {@link SavedCache} the pose cache is persisted in. */
+    private static final String POSE_DATA_NAME = "bluemap3d_create_bearings";
+
+    /** Entry layout version of {@link #POSE_DATA_NAME}; see {@link #readPose}. */
+    private static final int POSE_DATA_VERSION = 1;
+
     private final ChunkTracker chunks;
     private final Map<ServerLevel, AtomicInteger> sliceIndex = new ConcurrentHashMap<>();
-    private final Map<ServerLevel, Map<BlockPos, BearingPose>> poseCache = new ConcurrentHashMap<>();
+    private final Map<ServerLevel, LevelPoses> poseCache = new ConcurrentHashMap<>();
 
     /** Logged once, the same pattern {@link CurvedTrackProvider} uses for its own limits. */
     private final AtomicBoolean capLogged = new AtomicBoolean(false);
@@ -203,15 +216,11 @@ public final class BearingProvider implements SceneObjectProvider {
             return List.of();
         }
 
-        Map<BlockPos, BearingPose> cache = poseCache.computeIfAbsent(level, l -> new LinkedHashMap<>(16, 0.75f, true) {
-            @Override
-            protected boolean removeEldestEntry(Map.Entry<BlockPos, BearingPose> eldest) {
-                return size() > CreateConfig.MAX_BEARING_CACHE_ENTRIES.get();
-            }
-        });
+        LevelPoses poses = poseCache.computeIfAbsent(level, BearingProvider::loadPoses);
+        Map<BlockPos, BearingPose> cache = poses.entries;
 
-        scanSlice(level, cache);
-        refreshLoadedEntries(level, cache);
+        scanSlice(level, poses);
+        refreshLoadedEntries(level, poses);
 
         if (cache.isEmpty()) {
             return List.of();
@@ -241,7 +250,7 @@ public final class BearingProvider implements SceneObjectProvider {
      * every bearing found. Existing entries can be touched again here too; that is harmless
      * and cheaper to allow than to filter out.
      */
-    private void scanSlice(ServerLevel level, Map<BlockPos, BearingPose> cache) {
+    private void scanSlice(ServerLevel level, LevelPoses poses) {
         List<ChunkPos> loadedChunks = new ArrayList<>(chunks.loadedChunks(level));
         int total = loadedChunks.size();
         if (total == 0) {
@@ -259,8 +268,8 @@ public final class BearingProvider implements SceneObjectProvider {
             }
             for (Map.Entry<BlockPos, BlockEntity> entry : chunk.getBlockEntities().entrySet()) {
                 if (entry.getValue() instanceof IBearingBlockEntity bearing) {
-                    BearingPose pose = cache.computeIfAbsent(entry.getKey().immutable(), p -> new BearingPose());
-                    recordPose(pose, bearing, entry.getValue());
+                    BearingPose pose = poses.entries.computeIfAbsent(entry.getKey().immutable(), p -> new BearingPose());
+                    recordPose(poses, pose, bearing, entry.getValue());
                 }
             }
         }
@@ -274,7 +283,8 @@ public final class BearingProvider implements SceneObjectProvider {
      * cached entry whose chunk is loaded but whose block entity is gone is dropped - the
      * bearing was broken while its chunk was loaded, the ordinary case.
      */
-    private void refreshLoadedEntries(ServerLevel level, Map<BlockPos, BearingPose> cache) {
+    private void refreshLoadedEntries(ServerLevel level, LevelPoses poses) {
+        Map<BlockPos, BearingPose> cache = poses.entries;
         for (BlockPos pos : new ArrayList<>(cache.keySet())) {
             LevelChunk chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
             if (chunk == null) {
@@ -283,13 +293,19 @@ public final class BearingProvider implements SceneObjectProvider {
             BlockEntity blockEntity = chunk.getBlockEntity(pos);
             if (!(blockEntity instanceof IBearingBlockEntity bearing)) {
                 cache.remove(pos);
+                poses.saved.setDirty();
                 continue;
             }
-            recordPose(cache.get(pos), bearing, blockEntity);
+            recordPose(poses, cache.get(pos), bearing, blockEntity);
         }
     }
 
-    private static void recordPose(BearingPose pose, IBearingBlockEntity bearing, BlockEntity blockEntity) {
+    /**
+     * Reads a bearing's live pose into {@code pose}, and marks the saved data dirty when
+     * what a restart would restore has changed - see {@link #restoreKey}.
+     */
+    private static void recordPose(LevelPoses poses, BearingPose pose, IBearingBlockEntity bearing,
+                                   BlockEntity blockEntity) {
         BlockState state = blockEntity.getBlockState();
         pose.facing = state.hasProperty(BlockStateProperties.FACING)
                 ? state.getValue(BlockStateProperties.FACING)
@@ -297,6 +313,89 @@ public final class BearingProvider implements SceneObjectProvider {
         pose.woodenTop = bearing.isWoodenTop();
         pose.restAngleDegrees = bearing.getInterpolatedAngle(0f);
         pose.degreesPerTick = bearing.getInterpolatedAngle(1f) - pose.restAngleDegrees;
+
+        long key = restoreKey(pose);
+        if (!pose.everSaved || key != pose.savedKey) {
+            pose.savedKey = key;
+            pose.everSaved = true;
+            poses.saved.setDirty();
+        }
+    }
+
+    /**
+     * Everything about a pose a restored cap is drawn from, bucketed the same way
+     * {@link #toSceneObject} buckets it: facing, top, whole RPM, and the whole-degree rest
+     * angle only while stationary. A turning bearing's rest angle moves every tick but is
+     * never drawn, so it does not count, and a turning cap is not re-saved every publish.
+     */
+    private static long restoreKey(BearingPose pose) {
+        long rpm = Math.round(pose.degreesPerTick / RPM_PER_DEGREE_PER_TICK);
+        long key = FNV_OFFSET;
+        key = mix(key, pose.facing.ordinal());
+        key = mix(key, pose.woodenTop ? 1 : 0);
+        key = mix(key, rpm);
+        key = mix(key, rpm == 0 ? Math.round((double) pose.restAngleDegrees) : 0);
+        return key;
+    }
+
+    /**
+     * This level's pose cache, filled from its {@link SavedCache}, so caps of bearings in
+     * chunks that have not loaded since the restart are drawn again straight away. Runs
+     * once per level per server start. Entries are saved eldest first, so reading them back
+     * into the bounded map keeps the most recently seen ones if the ceiling has been
+     * lowered since. A restored pose is checked like any other: once its chunk is loaded
+     * and the bearing is gone, {@link #refreshLoadedEntries} drops it.
+     */
+    private static LevelPoses loadPoses(ServerLevel level) {
+        SavedCache saved = SavedCache.of(level, POSE_DATA_NAME, POSE_DATA_VERSION);
+        LevelPoses poses = new LevelPoses(saved);
+        saved.readEntries(BearingProvider::readPose, entry -> poses.entries.put(entry.getKey(), entry.getValue()));
+        saved.writeWith(() -> writePoses(poses));
+        return poses;
+    }
+
+    /**
+     * One saved pose, or {@code null} if a field is missing or out of range. Layout:
+     * {@code Pos} (packed block position), {@code Facing} (3D data value), {@code Wooden},
+     * {@code RestAngle} and {@code DegreesPerTick}.
+     */
+    private static Map.Entry<BlockPos, BearingPose> readPose(CompoundTag tag) {
+        if (!tag.contains("Pos", Tag.TAG_LONG) || !tag.contains("Facing", Tag.TAG_INT)
+                || !tag.contains("Wooden", Tag.TAG_BYTE) || !tag.contains("RestAngle", Tag.TAG_FLOAT)
+                || !tag.contains("DegreesPerTick", Tag.TAG_FLOAT)) {
+            return null;
+        }
+        int facing = tag.getInt("Facing");
+        float restAngle = tag.getFloat("RestAngle");
+        float degreesPerTick = tag.getFloat("DegreesPerTick");
+        if (facing < 0 || facing >= Direction.values().length
+                || !Float.isFinite(restAngle) || !Float.isFinite(degreesPerTick)) {
+            return null;
+        }
+        BearingPose pose = new BearingPose();
+        pose.facing = Direction.from3DDataValue(facing);
+        pose.woodenTop = tag.getBoolean("Wooden");
+        pose.restAngleDegrees = restAngle;
+        pose.degreesPerTick = degreesPerTick;
+        pose.savedKey = restoreKey(pose);
+        pose.everSaved = true;
+        return Map.entry(BlockPos.of(tag.getLong("Pos")), pose);
+    }
+
+    /** Every remembered pose, eldest first. See {@link #readPose} for the layout. */
+    private static ListTag writePoses(LevelPoses poses) {
+        ListTag list = new ListTag();
+        for (Map.Entry<BlockPos, BearingPose> entry : poses.entries.entrySet()) {
+            BearingPose pose = entry.getValue();
+            CompoundTag tag = new CompoundTag();
+            tag.putLong("Pos", entry.getKey().asLong());
+            tag.putInt("Facing", pose.facing.get3DDataValue());
+            tag.putBoolean("Wooden", pose.woodenTop);
+            tag.putFloat("RestAngle", pose.restAngleDegrees);
+            tag.putFloat("DegreesPerTick", pose.degreesPerTick);
+            list.add(tag);
+        }
+        return list;
     }
 
     /**
@@ -461,6 +560,30 @@ public final class BearingProvider implements SceneObjectProvider {
     }
 
     /**
+     * One level's pose cache and the {@link SavedCache} it is persisted through. Access
+     * ordered, so {@link CreateConfig#MAX_BEARING_CACHE_ENTRIES} evicts the least recently
+     * seen bearing; an eviction marks the saved data dirty like any other removal.
+     */
+    private static final class LevelPoses {
+        final SavedCache saved;
+        final Map<BlockPos, BearingPose> entries;
+
+        LevelPoses(SavedCache saved) {
+            this.saved = saved;
+            this.entries = new LinkedHashMap<>(16, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<BlockPos, BearingPose> eldest) {
+                    boolean evict = size() > CreateConfig.MAX_BEARING_CACHE_ENTRIES.get();
+                    if (evict) {
+                        saved.setDirty();
+                    }
+                    return evict;
+                }
+            };
+        }
+    }
+
+    /**
      * One bearing's live pose (refreshed whenever its chunk is loaded, frozen otherwise)
      * plus the last baked pose actually accepted for geometry, which only ever changes
      * subject to {@link #MIN_REBAKE_INTERVAL_MILLIS}. Mutable and reused in place so the
@@ -471,6 +594,10 @@ public final class BearingProvider implements SceneObjectProvider {
         boolean woodenTop;
         float restAngleDegrees;
         float degreesPerTick;
+
+        /** {@link #restoreKey} as of the last time the saved data was marked dirty for it. */
+        boolean everSaved;
+        long savedKey;
 
         boolean everAccepted;
         long version;

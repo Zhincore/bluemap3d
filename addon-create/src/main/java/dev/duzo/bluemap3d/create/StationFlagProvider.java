@@ -14,6 +14,9 @@ import dev.duzo.bluemap3d.api.SceneObjectProvider;
 import net.createmod.catnip.math.AngleHelper;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
@@ -28,8 +31,11 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -159,7 +165,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * back to whatever was last resolved, and when nothing has ever resolved the station
  * is skipped outright - not drawn with a guessed yaw. This mirrors
  * {@link BearingProvider}'s pose cache: current when loaded, frozen when not, correct
- * either way, with no chunk scan on the discovery side at all.
+ * either way, with no chunk scan on the discovery side at all. Like that cache it is
+ * persisted per dimension as a {@link SavedCache} - see {@link #loadYaws} - so a flag
+ * resolved before a restart is drawn again without its chunks having to load first; it
+ * is only marked dirty when a station's resolved yaw changes or a station leaves the
+ * graph.
  *
  * <h2>Caps</h2>
  * Each flag carries exactly one attachment, so {@code Config.MAX_SPIN_NODES_PER_OBJECT}
@@ -193,7 +203,18 @@ public final class StationFlagProvider implements SceneObjectProvider {
     private static final BlockPos BOUNDS_MIN = new BlockPos(-7, -1, -7);
     private static final BlockPos BOUNDS_MAX = new BlockPos(8, 2, 8);
 
-    private final Map<UUID, FlagYaw> yawCache = new ConcurrentHashMap<>();
+    /** Name of the per-dimension {@link SavedCache} resolved yaws are persisted in. */
+    private static final String YAW_DATA_NAME = "bluemap3d_create_station_flags";
+
+    /** Entry layout version of {@link #YAW_DATA_NAME}; see {@link #readYaw}. */
+    private static final int YAW_DATA_VERSION = 1;
+
+    /**
+     * Resolved yaws per level. A station lives in exactly one dimension, the one
+     * {@link #objects} filters on, so keying by level loses nothing over one global map
+     * and lets each dimension persist its own.
+     */
+    private final Map<ServerLevel, LevelYaws> yawCache = new ConcurrentHashMap<>();
 
     /** Logged once, the same pattern every other cap in this addon uses. */
     private final AtomicBoolean capLogged = new AtomicBoolean(false);
@@ -210,13 +231,20 @@ public final class StationFlagProvider implements SceneObjectProvider {
         }
 
         ResourceKey<Level> dimension = level.dimension();
+        LevelYaws yaws = yawCache.computeIfAbsent(level, StationFlagProvider::loadYaws);
         List<GlobalStation> stations = new ArrayList<>();
+        Set<UUID> stationIds = new HashSet<>();
         for (TrackGraph graph : Create.RAILWAYS.trackNetworks.values()) {
             for (GlobalStation station : graph.getPoints(EdgePointType.STATION)) {
                 if (dimension.equals(station.getBlockEntityDimension())) {
                     stations.add(station);
+                    stationIds.add(station.getId());
                 }
             }
+        }
+        // A yaw for a station the graph no longer has can never be drawn again.
+        if (yaws.entries.keySet().retainAll(stationIds)) {
+            yaws.saved.setDirty();
         }
         if (stations.isEmpty()) {
             return List.of();
@@ -235,10 +263,10 @@ public final class StationFlagProvider implements SceneObjectProvider {
             if (out.size() >= maxObjects) {
                 break;
             }
-            FlagYaw yaw = resolveYaw(level, station);
+            FlagYaw yaw = resolveYaw(level, yaws, station);
             if (yaw == null) {
                 // Never resolved: this station has never had both its own chunk and its
-                // target track's chunk loaded since the server started, or its edge
+                // target track's chunk loaded at once, or its edge
                 // point does not target an ITrackBlock at all. Either way, drawing a
                 // guessed yaw would be exactly the wrong-animation failure the spec
                 // calls out - skip it, matching renderFlag's own early return.
@@ -269,13 +297,54 @@ public final class StationFlagProvider implements SceneObjectProvider {
      * survives a chunk unloading afterwards, exactly like {@link BearingProvider}'s
      * pose cache.
      */
-    private FlagYaw resolveYaw(ServerLevel level, GlobalStation station) {
+    private FlagYaw resolveYaw(ServerLevel level, LevelYaws yaws, GlobalStation station) {
         FlagYaw fresh = tryResolveYaw(level, station);
         if (fresh != null) {
-            yawCache.put(station.getId(), fresh);
+            FlagYaw previous = yaws.entries.put(station.getId(), fresh);
+            if (!fresh.equals(previous)) {
+                yaws.saved.setDirty();
+            }
             return fresh;
         }
-        return yawCache.get(station.getId());
+        return yaws.entries.get(station.getId());
+    }
+
+    /**
+     * This level's yaw cache, filled from its {@link SavedCache}, so a station whose chunks
+     * have not loaded since the restart still gets its flag. Runs once per level per server
+     * start. A restored yaw is replaced by the next fresh read like any other, and dropped
+     * once its station leaves the railway graph.
+     */
+    private static LevelYaws loadYaws(ServerLevel level) {
+        SavedCache saved = SavedCache.of(level, YAW_DATA_NAME, YAW_DATA_VERSION);
+        LevelYaws yaws = new LevelYaws(saved);
+        saved.readEntries(StationFlagProvider::readYaw, entry -> yaws.entries.put(entry.getKey(), entry.getValue()));
+        saved.writeWith(() -> writeYaws(yaws));
+        return yaws;
+    }
+
+    /**
+     * One saved yaw, or {@code null} if a field is missing. Layout: {@code Station}
+     * (uuid), {@code YRot} and {@code Flipped}, exactly {@link FlagYaw}'s two fields.
+     */
+    private static Map.Entry<UUID, FlagYaw> readYaw(CompoundTag tag) {
+        if (!tag.hasUUID("Station") || !tag.contains("YRot", Tag.TAG_INT) || !tag.contains("Flipped", Tag.TAG_BYTE)) {
+            return null;
+        }
+        return Map.entry(tag.getUUID("Station"), new FlagYaw(tag.getInt("YRot"), tag.getBoolean("Flipped")));
+    }
+
+    /** Every resolved yaw. See {@link #readYaw} for the layout. */
+    private static ListTag writeYaws(LevelYaws yaws) {
+        ListTag list = new ListTag();
+        for (Map.Entry<UUID, FlagYaw> entry : yaws.entries.entrySet()) {
+            CompoundTag tag = new CompoundTag();
+            tag.putUUID("Station", entry.getKey());
+            tag.putInt("YRot", entry.getValue().flagYRot);
+            tag.putBoolean("Flipped", entry.getValue().flagFlipped);
+            list.add(tag);
+        }
+        return list;
     }
 
     /**
@@ -428,7 +497,7 @@ public final class StationFlagProvider implements SceneObjectProvider {
         return (hash ^ value) * 0x100000001b3L;
     }
 
-    /** Drops all cached yaws. Called when the server stops so levels are not held alive. */
+    /** Drops all cached yaws from memory; they stay saved. Called when the server stops so levels are not held alive. */
     public void clear() {
         yawCache.clear();
     }
@@ -442,6 +511,31 @@ public final class StationFlagProvider implements SceneObjectProvider {
         FlagYaw(int flagYRot, boolean flagFlipped) {
             this.flagYRot = flagYRot;
             this.flagFlipped = flagFlipped;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            return o instanceof FlagYaw other && other.flagYRot == flagYRot && other.flagFlipped == flagFlipped;
+        }
+
+        @Override
+        public int hashCode() {
+            return 31 * flagYRot + (flagFlipped ? 1 : 0);
+        }
+    }
+
+    /**
+     * One level's resolved yaws and the {@link SavedCache} they are persisted through.
+     * Only read and written on the server thread, inside {@link #objects}. Unbounded, like
+     * the map it replaces: it holds at most one small entry per station in the railway
+     * graph, which {@link #objects} prunes it to.
+     */
+    private static final class LevelYaws {
+        final SavedCache saved;
+        final Map<UUID, FlagYaw> entries = new HashMap<>();
+
+        LevelYaws(SavedCache saved) {
+            this.saved = saved;
         }
     }
 }

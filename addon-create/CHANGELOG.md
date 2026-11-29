@@ -10,7 +10,7 @@
 - copycat cogwheels and shafts turn on sable ships at the speed of their network.
 - an unskinned copycat draws with the copycat frame texture, like it does in game.
 - copycats on sable ships are drawn as well when this addon is installed alongside bluemap: aeronautics.
-- contraptions stay on the map when their chunk unloads; windmills and other bearings keep turning at their last speed. forgotten on server restart until their chunk loads again.
+- contraptions stay on the map when their chunk unloads; windmills and other bearings keep turning at their last speed. they are saved with the world, along with bearing caps and station flags, so they are back right after a restart.
 
 ## CHANGED
 
