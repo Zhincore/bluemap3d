@@ -54,7 +54,7 @@ final class TurtleUpgrades {
      * Upgrade id to model name stem, for the upgrades CC ships real geometry for.
      *
      * <p>Ids confirmed from CC's own datapack under
-     * {@code data/*/computercraft/turtle_upgrades/}. Modems have on and off variants; off is
+     * {@code computercraft/turtle_upgrades} in each namespace of CC's datapack. Modems have on and off variants; off is
      * used because whether a modem is transmitting is not visible in the block entity's
      * saved data.
      */

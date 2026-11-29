@@ -14,12 +14,12 @@ dependencies {
     // computercraft in its toml, so it is always present at runtime and must never be
     // bundled. CC publishes its 1.20.1 Forge artifacts under the "forge" name.
     compileOnly "cc.tweaked:cc-tweaked-${minecraft_version}-core-api:${computercraft_version}"
-    compileOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge-api:${computercraft_version}"
+    modCompileOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge-api:${computercraft_version}"
 
     // The real mod, for the dev server. This is what makes :addon-turtles:runServer a
     // genuine test: actual turtles, running actual Lua, found through the same code path
     // that runs in production.
-    devMods "cc.tweaked:cc-tweaked-${minecraft_version}-forge:${computercraft_version}"
+    modDevMods "cc.tweaked:cc-tweaked-${minecraft_version}-forge:${computercraft_version}"
 }
 
 // The dev server's world content lives in devserver/ - a datapack that places four
@@ -27,7 +27,7 @@ dependencies {
 // each one runs. See devserver/README.md.
 
 publishMods {
-    file = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    file = tasks.named('reobfJar', Jar).flatMap { it.archiveFile }
     changelog = providers.fileContents(project.layout.projectDirectory.file("CHANGELOG.md")).asText
     type = STABLE
     // Driven by the shared publish workflow. When true nothing is uploaded and
