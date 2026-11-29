@@ -4,6 +4,7 @@ import com.simibubi.create.Create;
 import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.ControlledContraptionEntity;
+import com.simibubi.create.api.contraption.ContraptionType;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import com.simibubi.create.content.trains.entity.Train;
@@ -123,9 +124,9 @@ import java.util.function.Supplier;
  * The cache is persisted per dimension as a {@link SavedCache} in BlueMap's data
  * directory, written when the level saves, and read back on a level's first publish after
  * start - see {@link CacheStore} and {@link #loadContraptions}. Each entry keeps its object id, position, rotation, spin axis
- * and step, entity chunk, sample game time, geometry version, and the contraption's type
- * and block list in Create's own format, which is what rebuilds its geometry through the
- * same {@link #buildGeometry} a live contraption goes through. Game time is saved with the
+ * and step, entity chunk, sample game time, geometry version, and the contraption itself
+ * as Create's own {@code writeNBT} saves it, which {@code fromNBT} turns back into a
+ * contraption for the same {@link #buildGeometry} a live contraption goes through. Game time is saved with the
  * world, so a restored windmill turns on from exactly where its last sample predicts. A
  * restored entry is then kept or dropped by the same rule as any other, so a contraption
  * taken apart while the server was down disappears once its chunk next loads. The file is
@@ -236,7 +237,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
     private static final String CONTRAPTION_DATA_NAME = "contraptions.dat";
 
     /** Entry layout version of {@link #CONTRAPTION_DATA_NAME}; see {@link #readContraption}. */
-    private static final int CONTRAPTION_DATA_VERSION = 1;
+    private static final int CONTRAPTION_DATA_VERSION = 2;
 
     /** How far a live contraption may move from its saved sample before it is re-saved. */
     private static final double SAVE_POSITION_TOLERANCE_SQR = 1.0e-4;
@@ -549,34 +550,55 @@ public final class ContraptionProvider implements SceneObjectProvider {
         return cache;
     }
 
-    /** One saved entry, or {@code null} if any field is missing or unusable. */
+    /**
+     * One saved entry. Every check that fails throws {@link SavedCache.Rejected} naming the
+     * entry and the field, so a skipped entry always says why in the log.
+     *
+     * <p>Layout, version {@value #CONTRAPTION_DATA_VERSION}: {@code Id}, {@code Pos} (3
+     * doubles), {@code Rot} (4 floats, x y z w), {@code Axis} (3 floats), {@code Step}
+     * (float, radians per tick), {@code ChunkX}/{@code ChunkZ}, {@code Time} (game time of
+     * the sample), {@code GeometryVersion}, and {@code Contraption}: the whole
+     * {@link Contraption#writeNBT}{@code (false)} tag - see {@link #geometryTagOf}.
+     */
     private static Map.Entry<String, ContraptionCache> readContraption(ServerLevel level, int maxBlocks,
                                                                      CompoundTag tag) {
         String objectId = tag.getString("Id");
+        SavedCache.require(!objectId.isEmpty(), "contraption entry has no Id");
+        String what = "contraption " + objectId;
         ListTag pos = tag.getList("Pos", Tag.TAG_DOUBLE);
         ListTag rot = tag.getList("Rot", Tag.TAG_FLOAT);
         ListTag axis = tag.getList("Axis", Tag.TAG_FLOAT);
-        if (objectId.isEmpty() || pos.size() != 3 || rot.size() != 4 || axis.size() != 3
-                || !tag.contains("Step", Tag.TAG_FLOAT)
-                || !tag.contains("ChunkX", Tag.TAG_INT) || !tag.contains("ChunkZ", Tag.TAG_INT)
-                || !tag.contains("Time", Tag.TAG_LONG) || !tag.contains("GeometryVersion", Tag.TAG_LONG)
-                || !tag.contains("Contraption", Tag.TAG_COMPOUND)) {
-            return null;
+        SavedCache.require(pos.size() == 3, what + ": Pos is not 3 doubles");
+        SavedCache.require(rot.size() == 4, what + ": Rot is not 4 floats");
+        SavedCache.require(axis.size() == 3, what + ": Axis is not 3 floats");
+        SavedCache.require(tag.contains("Step", Tag.TAG_FLOAT), what + ": Step is missing or not a float");
+        for (String key : new String[]{"ChunkX", "ChunkZ"}) {
+            SavedCache.require(tag.contains(key, Tag.TAG_INT), what + ": " + key + " is missing or not an int");
         }
+        for (String key : new String[]{"Time", "GeometryVersion"}) {
+            SavedCache.require(tag.contains(key, Tag.TAG_LONG), what + ": " + key + " is missing or not a long");
+        }
+        SavedCache.require(tag.contains("Contraption", Tag.TAG_COMPOUND), what + ": Contraption is missing");
+
         Quaternionf rotation = new Quaternionf(rot.getFloat(0), rot.getFloat(1), rot.getFloat(2), rot.getFloat(3));
         Vector3f stepAxis = new Vector3f(axis.getFloat(0), axis.getFloat(1), axis.getFloat(2));
         float stepRadians = tag.getFloat("Step");
-        if (!rotation.isFinite() || rotation.lengthSquared() == 0f || !stepAxis.isFinite()
-                || !Float.isFinite(stepRadians)) {
-            return null;
-        }
+        SavedCache.require(rotation.isFinite() && rotation.lengthSquared() > 0f, what + ": Rot is not a rotation");
+        SavedCache.require(stepAxis.isFinite() && stepAxis.lengthSquared() > 0f, what + ": Axis is not a direction");
+        SavedCache.require(Float.isFinite(stepRadians), what + ": Step is not finite");
 
         CompoundTag contraptionTag = tag.getCompound("Contraption");
-        Contraption contraption = Contraption.fromNBT(level, contraptionTag, false);
-        CarriageGeometry geometry = buildGeometry(contraption, maxBlocks, "saved contraption " + objectId);
-        if (geometry == null) {
-            return null;
+        String type = contraptionTag.getString("Type");
+        SavedCache.require(ContraptionType.fromType(type) != null, what + ": unknown contraption type '" + type + "'");
+        Contraption contraption;
+        try {
+            contraption = Contraption.fromNBT(level, contraptionTag, false);
+        } catch (RuntimeException e) {
+            throw new SavedCache.Rejected(what + ": Contraption.fromNBT failed", e);
         }
+        CarriageGeometry geometry = buildGeometry(contraption, maxBlocks, "saved contraption " + objectId);
+        SavedCache.require(geometry != null, what + ": rebuilt with " + contraption.getBlocks().size()
+                + " blocks, which is nothing to draw or over the " + maxBlocks + " block limit");
 
         Pose pose = new Pose(new Vec3(pos.getDouble(0), pos.getDouble(1), pos.getDouble(2)),
                 rotation.normalize(), new Spin(stepAxis, stepRadians), tag.getLong("Time"),
@@ -786,19 +808,19 @@ public final class ContraptionProvider implements SceneObjectProvider {
     }
 
     /**
-     * The part of {@link Contraption#writeNBT} that {@link Contraption#fromNBT} needs to
-     * give {@link #buildGeometry} the same input again: the type, and the block list with
-     * each block's saved data and update tag. Inventories, actors and the rest are left
-     * out; {@code readNBT} reads every one of those as optional. {@code null} if the
-     * contraption cannot be written, which leaves it out of the saved data.
+     * The contraption as {@link Contraption#writeNBT}{@code (false)} writes it, whole - the
+     * same tag an entity saves it in, and so exactly what {@link Contraption#fromNBT} is
+     * built to read. Not trimmed to the block list: {@code fromNBT} itself needs more than
+     * that ({@code new ContraptionWorld} reads {@code bounds}, which only
+     * {@code BoundsFront} restores, and throws without it), and subclasses read their own
+     * keys in {@code readNBT} ({@code BearingContraption}'s {@code Facing} and
+     * {@code Sails}, for one). The cost is size: inventories, fluids and actor data are
+     * written too. {@code null} if the contraption cannot be written, which leaves it out
+     * of the saved data.
      */
     private static CompoundTag geometryTagOf(Contraption contraption) {
         try {
-            CompoundTag full = contraption.writeNBT(false);
-            CompoundTag tag = new CompoundTag();
-            tag.putString("Type", full.getString("Type"));
-            tag.put("Blocks", full.getCompound("Blocks"));
-            return tag;
+            return contraption.writeNBT(false);
         } catch (RuntimeException e) {
             LOGGER.debug("Could not serialise a contraption for saving; it will not survive a restart. {}",
                     e.toString());

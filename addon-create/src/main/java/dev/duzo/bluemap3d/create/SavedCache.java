@@ -29,9 +29,11 @@ import java.util.function.Supplier;
  * where each entry's layout belongs to the provider and is tied to its {@code Version}.
  *
  * <p>Reading never throws. A file that cannot be read at all, or whose {@code Version} is
- * not the provider's current one, is ignored with one log line, and an entry the
- * provider's reader rejects or throws on is skipped and counted into one log line per
- * file. The next save then writes the current format over it.
+ * not the provider's current one, is ignored with one log line. An entry the provider's
+ * reader rejects is skipped with one line naming the entry and the reason: a reader
+ * states a failed check with {@link #require} or {@link Rejected}, and any other
+ * exception is reported with its message, plus its stack trace at debug level. The next
+ * save then writes the current format over the skipped entries.
  *
  * <p>Writing happens only while marked dirty, to a temporary file that is then moved over
  * the real one, so a crash mid-write leaves the previous file intact. A failed write is
@@ -80,7 +82,8 @@ final class SavedCache {
     /**
      * Hands every readable saved entry to {@code sink}, once; later calls see nothing.
      *
-     * @param reader turns one entry into a value, or returns {@code null} to skip it
+     * @param reader turns one entry into a value, throwing {@link Rejected} (or anything
+     *               else) to skip it
      */
     <T> void readEntries(Function<CompoundTag, T> reader, Consumer<T> sink) {
         CompoundTag tag = loaded;
@@ -93,22 +96,46 @@ final class SavedCache {
             LOGGER.warn("Ignoring cache {}: format version {}, this build reads {}", file, found, version);
             return;
         }
-        int skipped = 0;
+        int index = 0;
         for (Tag entry : tag.getList(ENTRIES_KEY, Tag.TAG_COMPOUND)) {
-            T value;
             try {
-                value = reader.apply((CompoundTag) entry);
-            } catch (RuntimeException e) {
-                value = null;
-            }
-            if (value == null) {
-                skipped++;
-            } else {
+                T value = reader.apply((CompoundTag) entry);
+                if (value == null) {
+                    throw new Rejected("the reader returned nothing");
+                }
                 sink.accept(value);
+            } catch (Rejected e) {
+                LOGGER.warn("Skipping entry {} of cache {}: {}", index, file, e.getMessage());
+                if (e.getCause() != null) {
+                    LOGGER.debug("Cause of skipping entry {} of cache {}", index, file, e.getCause());
+                }
+            } catch (RuntimeException e) {
+                LOGGER.warn("Skipping entry {} of cache {}: {}", index, file, e.toString());
+                LOGGER.debug("Stack trace for entry {} of cache {}", index, file, e);
             }
+            index++;
         }
-        if (skipped > 0) {
-            LOGGER.warn("Skipped {} unreadable entries in cache {}", skipped, file);
+    }
+
+    /** Throws {@link Rejected} with {@code reason} unless {@code ok}. */
+    static void require(boolean ok, String reason) {
+        if (!ok) {
+            throw new Rejected(reason);
+        }
+    }
+
+    /**
+     * A saved entry that failed a reader's check. The message is the whole log line's
+     * reason, so it names the entry and what failed; a cause, if any, is logged with its
+     * stack trace at debug level. Carries no stack trace of its own.
+     */
+    static final class Rejected extends RuntimeException {
+        Rejected(String reason) {
+            super(reason, null, false, false);
+        }
+
+        Rejected(String reason, Throwable cause) {
+            super(reason + ": " + cause, cause, false, false);
         }
     }
 

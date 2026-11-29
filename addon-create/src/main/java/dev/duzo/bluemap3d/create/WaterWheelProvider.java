@@ -392,24 +392,28 @@ public final class WaterWheelProvider implements SceneObjectProvider {
     }
 
     /**
-     * One saved wheel, or {@code null} if a field is missing or out of range. Layout:
+     * One saved wheel; a missing or out-of-range field throws {@link SavedCache.Rejected}
+     * naming it. Layout:
      * {@code Pos} (packed block position), {@code Large}, {@code Extension}, {@code Axis}
      * (ordinal), {@code Speed} (RPM), and {@code Planks}, {@code Log}, {@code LogTop}
      * (texture ids, empty for none). Textures are kept as names rather than as the
      * material block, so a wheel whose wood mod is gone still loads.
      */
     private static Map.Entry<BlockPos, WheelPose> readWheel(CompoundTag tag) {
-        if (!tag.contains("Pos", Tag.TAG_LONG) || !tag.contains("Large", Tag.TAG_BYTE)
-                || !tag.contains("Extension", Tag.TAG_BYTE) || !tag.contains("Axis", Tag.TAG_INT)
-                || !tag.contains("Speed", Tag.TAG_FLOAT) || !tag.contains("Planks", Tag.TAG_STRING)
-                || !tag.contains("Log", Tag.TAG_STRING) || !tag.contains("LogTop", Tag.TAG_STRING)) {
-            return null;
+        SavedCache.require(tag.contains("Pos", Tag.TAG_LONG), "water wheel entry: Pos is missing or not a long");
+        String what = "water wheel " + BlockPos.of(tag.getLong("Pos"));
+        for (String key : new String[]{"Large", "Extension"}) {
+            SavedCache.require(tag.contains(key, Tag.TAG_BYTE), what + ": " + key + " is missing or not a byte");
+        }
+        SavedCache.require(tag.contains("Axis", Tag.TAG_INT), what + ": Axis is missing or not an int");
+        SavedCache.require(tag.contains("Speed", Tag.TAG_FLOAT), what + ": Speed is missing or not a float");
+        for (String key : new String[]{"Planks", "Log", "LogTop"}) {
+            SavedCache.require(tag.contains(key, Tag.TAG_STRING), what + ": " + key + " is missing or not a string");
         }
         int axis = tag.getInt("Axis");
         float speed = tag.getFloat("Speed");
-        if (axis < 0 || axis >= Direction.Axis.values().length || !Float.isFinite(speed)) {
-            return null;
-        }
+        SavedCache.require(axis >= 0 && axis < Direction.Axis.values().length, what + ": Axis " + axis + " is out of range");
+        SavedCache.require(Float.isFinite(speed), what + ": Speed is not finite");
         WheelPose pose = new WheelPose();
         pose.large = tag.getBoolean("Large");
         pose.extension = tag.getBoolean("Extension");

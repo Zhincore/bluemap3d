@@ -335,13 +335,15 @@ public final class StationFlagProvider implements SceneObjectProvider {
     }
 
     /**
-     * One saved yaw, or {@code null} if a field is missing. Layout: {@code Station}
+     * One saved yaw; a missing field throws {@link SavedCache.Rejected} naming it. Layout:
+     * {@code Station}
      * (uuid), {@code YRot} and {@code Flipped}, exactly {@link FlagYaw}'s two fields.
      */
     private static Map.Entry<UUID, FlagYaw> readYaw(CompoundTag tag) {
-        if (!tag.hasUUID("Station") || !tag.contains("YRot", Tag.TAG_INT) || !tag.contains("Flipped", Tag.TAG_BYTE)) {
-            return null;
-        }
+        SavedCache.require(tag.hasUUID("Station"), "station flag entry: Station is missing or not a uuid");
+        String what = "station flag " + tag.getUUID("Station");
+        SavedCache.require(tag.contains("YRot", Tag.TAG_INT), what + ": YRot is missing or not an int");
+        SavedCache.require(tag.contains("Flipped", Tag.TAG_BYTE), what + ": Flipped is missing or not a byte");
         return Map.entry(tag.getUUID("Station"), new FlagYaw(tag.getInt("YRot"), tag.getBoolean("Flipped")));
     }
 

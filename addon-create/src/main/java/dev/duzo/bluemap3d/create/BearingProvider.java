@@ -366,23 +366,25 @@ public final class BearingProvider implements SceneObjectProvider {
     }
 
     /**
-     * One saved pose, or {@code null} if a field is missing or out of range. Layout:
+     * One saved pose; a missing or out-of-range field throws {@link SavedCache.Rejected}
+     * naming it. Layout:
      * {@code Pos} (packed block position), {@code Facing} (3D data value), {@code Wooden},
      * {@code RestAngle} and {@code DegreesPerTick}.
      */
     private static Map.Entry<BlockPos, BearingPose> readPose(CompoundTag tag) {
-        if (!tag.contains("Pos", Tag.TAG_LONG) || !tag.contains("Facing", Tag.TAG_INT)
-                || !tag.contains("Wooden", Tag.TAG_BYTE) || !tag.contains("RestAngle", Tag.TAG_FLOAT)
-                || !tag.contains("DegreesPerTick", Tag.TAG_FLOAT)) {
-            return null;
-        }
+        SavedCache.require(tag.contains("Pos", Tag.TAG_LONG), "bearing entry: Pos is missing or not a long");
+        String what = "bearing " + BlockPos.of(tag.getLong("Pos"));
+        SavedCache.require(tag.contains("Facing", Tag.TAG_INT), what + ": Facing is missing or not an int");
+        SavedCache.require(tag.contains("Wooden", Tag.TAG_BYTE), what + ": Wooden is missing or not a byte");
+        SavedCache.require(tag.contains("RestAngle", Tag.TAG_FLOAT), what + ": RestAngle is missing or not a float");
+        SavedCache.require(tag.contains("DegreesPerTick", Tag.TAG_FLOAT),
+                what + ": DegreesPerTick is missing or not a float");
         int facing = tag.getInt("Facing");
         float restAngle = tag.getFloat("RestAngle");
         float degreesPerTick = tag.getFloat("DegreesPerTick");
-        if (facing < 0 || facing >= Direction.values().length
-                || !Float.isFinite(restAngle) || !Float.isFinite(degreesPerTick)) {
-            return null;
-        }
+        SavedCache.require(facing >= 0 && facing < Direction.values().length, what + ": Facing " + facing + " is out of range");
+        SavedCache.require(Float.isFinite(restAngle), what + ": RestAngle is not finite");
+        SavedCache.require(Float.isFinite(degreesPerTick), what + ": DegreesPerTick is not finite");
         BearingPose pose = new BearingPose();
         pose.facing = Direction.from3DDataValue(facing);
         pose.woodenTop = tag.getBoolean("Wooden");
