@@ -54,8 +54,8 @@ public final class TurtleProvider implements SceneObjectProvider {
 
     /** CC's two turtle block entities. Advanced turtles are a separate registration. */
     private static final List<ResourceLocation> TURTLE_TYPES = List.of(
-            ResourceLocation.fromNamespaceAndPath("computercraft", "turtle_normal"),
-            ResourceLocation.fromNamespaceAndPath("computercraft", "turtle_advanced"));
+            new ResourceLocation("computercraft", "turtle_normal"),
+            new ResourceLocation("computercraft", "turtle_advanced"));
 
     private final ChunkTracker chunks;
     private List<BlockEntityType<?>> types;
@@ -79,8 +79,8 @@ public final class TurtleProvider implements SceneObjectProvider {
     @Override
     public Collection<ResourceLocation> hiddenBlocks() {
         return List.of(
-                ResourceLocation.fromNamespaceAndPath("computercraft", "turtle_normal"),
-                ResourceLocation.fromNamespaceAndPath("computercraft", "turtle_advanced"));
+                new ResourceLocation("computercraft", "turtle_normal"),
+                new ResourceLocation("computercraft", "turtle_advanced"));
     }
 
     @Override
@@ -253,8 +253,8 @@ public final class TurtleProvider implements SceneObjectProvider {
      *
      * <p>Both values are read from the block entity's saved data rather than through a CC
      * class: nothing in CC's API exposes them, and the class that does is implementation.
-     * Keys are matched case-insensitively rather than assumed, because CC has moved the
-     * label between an NBT key and a data component across versions.
+     * They are saved as {@code ComputerId} and {@code Label}; keys are matched
+     * case-insensitively.
      */
     private static Identity identityOf(BlockEntity blockEntity, ServerLevel level, BlockPos pos) {
         String label = null;
@@ -262,7 +262,7 @@ public final class TurtleProvider implements SceneObjectProvider {
         List<ModelAttachment> upgrades = List.of();
         String upgradeSig = "";
         try {
-            CompoundTag tag = blockEntity.saveWithoutMetadata(level.registryAccess());
+            CompoundTag tag = blockEntity.saveWithoutMetadata();
             upgrades = TurtleUpgrades.of(tag);
             upgradeSig = TurtleUpgrades.signature(tag);
             for (String key : tag.getAllKeys()) {
