@@ -9,84 +9,80 @@ ext {
     mod_description = 'Shows Create trains and moving contraptions as real 3D models on your BlueMap - carriages, bearings, gantries, pistons and minecart contraptions.'
 }
 
-dependencies {
-    // Create's API. Compile-only: the addon declares a `required` dependency on create in
-    // its toml, so it is always present at runtime and must never be bundled.
-    //
-    // The `slim` classifier is the one to compile against. It is the same Create classes
-    // as the main jar minus the jar-in-jars it ships (Registrate, Ponder) - and since
-    // every dependency in Create's published pom is runtime-scoped, a compileOnly
-    // dependency resolves to this one file and nothing else.
-    compileOnly "com.simibubi.create:create-${minecraft_version}:${create_version}:slim"
+// Create 6.0.8 for Forge 1.20.1, as built and published by Create's own maven. Its maven
+// version carries a build number; 291 is the last 6.0.8 build.
+def createVersion = '6.0.8-291'
 
-    // TrackCurves reaches Create.RAILWAYS for the curved-track discovery task, and the
-    // Create class itself references CreateRegistrate (its registrate() method's return
-    // type) - so touching Create.RAILWAYS pulls Registrate types onto the compile
-    // classpath even though nothing here calls Registrate directly. Compile-only, same as
-    // Create itself: Registrate is bundled inside Create's own jar at runtime, so it must
-    // never be added to devMods or bundled here.
-    compileOnly "com.tterrag.registrate:Registrate:MC1.21-1.3.0+67"
-
-    // CurvedTrackProvider needs net.createmod.catnip.data.Couple, the type
-    // BezierConnection.bePositions is declared with. Couple is not in the slim jar - it
-    // lives in Create's bundled ponder jar-in-jar - but ponder is also published on
-    // Create's own maven, so it can be compiled against directly here. Compile-only for
-    // the same reason as Create and Registrate above: Create unpacks ponder from its own
-    // jar-in-jar at runtime, so it must never go into devMods or get bundled.
-    compileOnly "net.createmod.ponder:ponder-neoforge:1.0.82+mc1.21.1"
-
-    // Copycats+, for CopycatsPlus, the one class that touches its types. Compile-only and
-    // non-transitive: the addon has no toml dependency on it, because most servers running
-    // Create do not have it, so every use is behind a ModList check and the class is never
-    // loaded without it. Its own dependencies (Create, Registrate, Flywheel) are either
-    // already on the classpath or irrelevant to the two interfaces read here.
-    compileOnly("maven.modrinth:copycats:3.0.9+mc.1.21.1-neoforge") {
-        transitive = false
+repositories {
+    // Registrate, for the 1.20.1 version Create 6.0.8 bundles. Published only here.
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'tterrag'
+                url = 'https://maven.tterrag.com'
+            }
+        }
+        filter { includeModule('com.tterrag.registrate', 'Registrate') }
     }
+}
 
-    // The real mod, for the dev server - the main jar rather than slim, because this one
-    // has to actually run and the loader needs the jar-in-jars unpacked. Create declares
-    // no external mod dependencies on 1.21.1; everything it needs is inside.
-    devMods "com.simibubi.create:create-${minecraft_version}:${create_version}"
+dependencies {
+    // Every mod jar below is published in SRG names, so each goes through the remapping
+    // `mod*` configurations, which are non-transitive.
+    //
+    // Create's API. Compile-only: the addon declares a mandatory dependency on create in
+    // its toml, so it is always present at runtime and must never be bundled. The `slim`
+    // classifier is Create's classes without its jar-in-jars (Registrate, Ponder,
+    // Flywheel, MixinExtras).
+    modCompileOnly "com.simibubi.create:create-${minecraft_version}:${createVersion}:slim"
+
+    // TrackCurves reaches Create.RAILWAYS, and the Create class references
+    // CreateRegistrate in its registrate() method's return type, so Registrate types are
+    // needed on the compile classpath even though nothing here calls Registrate. The
+    // version Create 6.0.8 bundles as a jar-in-jar; it is provided by Create at runtime.
+    modCompileOnly "com.tterrag.registrate:Registrate:MC1.20-1.3.3"
+
+    // net.createmod.catnip (Couple, AngleHelper) lives in Ponder, which Create bundles as
+    // a jar-in-jar and unpacks at runtime. The version Create 6.0.8 bundles.
+    modCompileOnly "net.createmod.ponder:Ponder-Forge-${minecraft_version}:1.0.91"
+
+    // Copycats+, for CopycatsPlus, the one class that touches its types. The addon has no
+    // toml dependency on it, because most servers running Create do not have it, so every
+    // use is behind a ModList check and the class is never loaded without it.
+    modCompileOnly "maven.modrinth:copycats:3.0.10+mc.1.20.1-forge"
+
+    // The real mod, for the dev server: the `all` jar, which carries the jar-in-jars the
+    // loader needs to unpack.
+    modDevMods "com.simibubi.create:create-${minecraft_version}:${createVersion}:all"
 
     // Steam 'n' Rails publishes no maven the addon can compile against, and does not need
-    // to: BogeyStyles consumes nothing but strings (block ids, style ids, model paths),
-    // so there is no compileOnly dependency to add - see BogeyStyles' own class comment.
-    // The jar in libs/ (addon-sable's pattern) exists purely to make it installed on the
-    // dev server, so railways bogeys are actually there to render against. Builds fine
-    // with libs/ empty; it just means nothing to test against.
-    def railwaysJar = file("libs/railways-0.2.1+neoforge-mc1.21.1.jar")
+    // to: BogeyStyles consumes nothing but strings (style ids, model paths), so there is
+    // no compile dependency. The jar in libs/ exists purely to install it on the dev
+    // server, so railways bogeys are there to render against. Builds fine with libs/
+    // empty; it just means nothing to test against.
+    def railwaysJar = file("libs/create-steam-n-rails-1.7.3+forge-mc1.20.1.jar")
     if (railwaysJar.exists()) {
-        devMods files(railwaysJar)
+        modDevMods files(railwaysJar)
         logger.lifecycle("addon-create: installing ${railwaysJar.name} on the dev server")
     } else {
         logger.lifecycle("addon-create: ${railwaysJar.name} not in libs/, dev server will not have Steam 'n' Rails")
     }
 
-    // Copycats+ on the dev server, by the same drop-in pattern as Steam 'n' Rails above.
-    // The compileOnly dependency earlier resolves the very same file from Modrinth, but a
-    // compileOnly dependency never reaches devMods, so the dev server would otherwise have
-    // no copycats to render. Builds fine with libs/ empty; it just means nothing to test
-    // the copycat resolver against.
-    def copycatsJar = file("libs/copycats-3.0.9+mc.1.21.1-neoforge.jar")
-    if (copycatsJar.exists()) {
-        devMods files(copycatsJar)
-        logger.lifecycle("addon-create: installing ${copycatsJar.name} on the dev server")
-    } else {
-        logger.lifecycle("addon-create: ${copycatsJar.name} not in libs/, dev server will not have Copycats+")
-    }
+    // Copycats+ on the dev server. A compile-only dependency never reaches the dev server,
+    // so it is installed from the same Modrinth coordinate separately.
+    modDevMods "maven.modrinth:copycats:3.0.10+mc.1.20.1-forge"
 }
 
 publishMods {
-    file = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    file = tasks.named('reobfJar', Jar).flatMap { it.archiveFile }
     changelog = providers.fileContents(project.layout.projectDirectory.file("CHANGELOG.md")).asText
     type = STABLE
     // Driven by the shared publish workflow. When true nothing is uploaded and
     // the release assets are written to the build directory instead.
     dryRun = providers.environmentVariable("PUBLISH_DRY_RUN").map { it == "true" }.getOrElse(false)
     version = "${project.version}-${minecraft_version}"
-    displayName = "BlueMap: Create ${project.version} (${minecraft_version} NeoForge)"
-    modLoaders.add("neoforge")
+    displayName = "BlueMap: Create ${project.version} (${minecraft_version} Forge)"
+    modLoaders.add("forge")
 
     def mcVersions = project.publish_game_versions.split(",").collect { it.trim() }
 
