@@ -22,10 +22,9 @@ include("core")
 // Thin addons. Each is `required`-dependent on core plus its own target mod, and
 // contains no rendering code and no JavaScript.
 include("addon-turtles")
-include("addon-sable")
 include("addon-create")
 
 // Local end-to-end test harness. Never published, never in the bundle jar - it is how
-// you see the whole pipeline working in a browser without needing CC, Sable or Create
+// you see the whole pipeline working in a browser without needing CC or Create
 // installed. See dev-harness/README.md.
 include("dev-harness")

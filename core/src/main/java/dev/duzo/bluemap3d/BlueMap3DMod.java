@@ -12,13 +12,15 @@ import dev.duzo.bluemap3d.publish.HiddenBlockPack;
 import dev.duzo.bluemap3d.publish.TileRefreshQueue;
 import dev.duzo.bluemap3d.publish.WebRootPublisher;
 import dev.duzo.bluemap3d.runtime.SceneObjectTracker;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.event.server.ServerAboutToStartEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.ModLoadingContext;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -43,9 +45,9 @@ public final class BlueMap3DMod {
     private volatile AssetIndex assets;
     private volatile TileRefreshQueue refreshQueue;
 
-    public BlueMap3DMod(ModContainer container) {
-        container.registerConfig(ModConfig.Type.SERVER, Config.SPEC);
-        NeoForge.EVENT_BUS.register(this);
+    public BlueMap3DMod() {
+        ModLoadingContext.get().registerConfig(ModConfig.Type.SERVER, Config.SPEC);
+        MinecraftForge.EVENT_BUS.register(this);
 
         // BlueMap starts well after mod construction, and may restart on /bluemap reload,
         // so this is a subscription rather than a one-off.
@@ -121,13 +123,13 @@ public final class BlueMap3DMod {
      * means it applies to the very first render and nobody has to run
      * {@code /bluemap reload} or purge anything.
      *
-     * <p>The cost is guessing BlueMap's directory rather than asking for it. On NeoForge it
+     * <p>The cost is guessing BlueMap's directory rather than asking for it. On Forge it
      * is {@code <gamedir>/bluemap}, which is where the observed install puts it. If that
      * guess is ever wrong the API callback rewrites the pack at the real path, which is
      * correct but needs the reload.
      */
     @SubscribeEvent
-    public void onServerAboutToStart(net.neoforged.neoforge.event.server.ServerAboutToStartEvent event) {
+    public void onServerAboutToStart(ServerAboutToStartEvent event) {
         try {
             // Written even if the directories do not exist yet: on a fresh install BlueMap
             // creates them during its own startup, which is after this. Requiring them to
@@ -146,7 +148,10 @@ public final class BlueMap3DMod {
     }
 
     @SubscribeEvent
-    public void onServerTick(ServerTickEvent.Post event) {
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase != TickEvent.Phase.END) {
+            return;
+        }
         SceneObjectTracker current = tracker;
         if (current != null) {
             current.tick(event.getServer(), Config.PUBLISH_INTERVAL_TICKS.get());
@@ -173,11 +178,11 @@ public final class BlueMap3DMod {
      */
     private static List<Path> blueMapRoots(Path dataRoot) {
         java.util.LinkedHashSet<Path> roots = new java.util.LinkedHashSet<>();
-        roots.add(net.neoforged.fml.loading.FMLPaths.CONFIGDIR.get().resolve("bluemap"));
+        roots.add(FMLPaths.CONFIGDIR.get().resolve("bluemap"));
         if (dataRoot != null) {
             roots.add(dataRoot);
         }
-        roots.add(net.neoforged.fml.loading.FMLPaths.GAMEDIR.get().resolve("bluemap"));
+        roots.add(FMLPaths.GAMEDIR.get().resolve("bluemap"));
         return List.copyOf(roots);
     }
 
@@ -215,7 +220,7 @@ public final class BlueMap3DMod {
     /**
      * The BlueMap map ids that render a level.
      *
-     * <p>{@code getWorld} takes an untyped platform object, and on NeoForge that is a
+     * <p>{@code getWorld} takes an untyped platform object, and on Forge that is a
      * {@link net.minecraft.server.level.ServerLevel}. A world can back several maps
      * (different render presets of the same dimension), so this is a list.
      */

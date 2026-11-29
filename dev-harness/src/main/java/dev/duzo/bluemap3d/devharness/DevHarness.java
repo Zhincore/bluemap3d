@@ -1,10 +1,10 @@
 package dev.duzo.bluemap3d.devharness;
 
 import dev.duzo.bluemap3d.api.BlueMap3D;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.TickEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,14 +25,16 @@ public final class DevHarness {
     private final DemoFleet fleet = new DemoFleet();
 
     public DevHarness() {
-        NeoForge.EVENT_BUS.register(this);
+        MinecraftForge.EVENT_BUS.register(this);
         BlueMap3D.register(fleet);
         LOGGER.warn("BlueMap3D dev harness is active: 4 fake objects will appear on the map. "
                 + "This module is for local testing and should never be on a real server.");
     }
 
     @SubscribeEvent
-    public void onServerTick(ServerTickEvent.Post event) {
-        fleet.tick();
+    public void onServerTick(TickEvent.ServerTickEvent event) {
+        if (event.phase == TickEvent.Phase.END) {
+            fleet.tick();
+        }
     }
 }
