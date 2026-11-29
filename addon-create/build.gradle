@@ -9,10 +9,6 @@ ext {
     mod_description = 'Shows Create trains and moving contraptions as real 3D models on your BlueMap - carriages, bearings, gantries, pistons and minecart contraptions.'
 }
 
-// Create 6.0.8 for Forge 1.20.1, as built and published by Create's own maven. Its maven
-// version carries a build number; 291 is the last 6.0.8 build.
-def createVersion = '6.0.8-291'
-
 repositories {
     // Registrate, for the 1.20.1 version Create 6.0.8 bundles. Published only here.
     exclusiveContent {
@@ -34,7 +30,7 @@ dependencies {
     // its toml, so it is always present at runtime and must never be bundled. The `slim`
     // classifier is Create's classes without its jar-in-jars (Registrate, Ponder,
     // Flywheel, MixinExtras).
-    modCompileOnly "com.simibubi.create:create-${minecraft_version}:${createVersion}:slim"
+    modCompileOnly "com.simibubi.create:create-${minecraft_version}:${create_version}:slim"
 
     // TrackCurves reaches Create.RAILWAYS, and the Create class references
     // CreateRegistrate in its registrate() method's return type, so Registrate types are
@@ -53,7 +49,7 @@ dependencies {
 
     // The real mod, for the dev server: the `all` jar, which carries the jar-in-jars the
     // loader needs to unpack.
-    modDevMods "com.simibubi.create:create-${minecraft_version}:${createVersion}:all"
+    modDevMods "com.simibubi.create:create-${minecraft_version}:${create_version}:all"
 
     // Steam 'n' Rails publishes no maven the addon can compile against, and does not need
     // to: BogeyStyles consumes nothing but strings (style ids, model paths), so there is
