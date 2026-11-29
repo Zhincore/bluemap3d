@@ -16,17 +16,24 @@ plugins {
 }
 
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(java_version)
+    toolchain.languageVersion = JavaLanguageVersion.of(java_toolchain_version)
+    // Dependencies are not filtered by their declared minimum JVM: bluemap-api declares
+    // 21, which would otherwise be rejected against the --release below.
+    disableAutoTargetJvm()
     withSourcesJar()
     withJavadocJar()
 }
 
-// Set in afterEvaluate, not here: the NeoForge plugin resolves archivesName while it is
+tasks.withType(JavaCompile).configureEach {
+    options.release = Integer.parseInt(java_version)
+}
+
+// Set in afterEvaluate, not here: the Forge plugin resolves archivesName while it is
 // being applied, which is before the module's build.gradle body has run and therefore
 // before ext.mod_id exists.
 afterEvaluate {
     base {
-        // e.g. bluemap3d_computercraft-1.21.1
+        // e.g. bluemap3d_computercraft-1.20.1
         archivesName = "${project.ext.mod_id}-${minecraft_version}"
     }
 }
@@ -81,21 +88,6 @@ repositories {
     maven {
         name = 'ithundxr'
         url = 'https://maven.ithundxr.dev/snapshots'
-    }
-    // Sable and its companion maths library, for addon-sable. Not on any of the usual
-    // mod mavens - RyanHCode runs their own - so it is declared exclusively: nothing
-    // else in the build should ever be looked for here.
-    exclusiveContent {
-        forRepository {
-            maven {
-                name = 'RyanHCode'
-                url = 'https://maven.ryanhcode.dev/releases'
-            }
-        }
-        filter {
-            includeGroup('dev.ryanhcode.sable')
-            includeGroup('dev.ryanhcode.sable-companion')
-        }
     }
     // Copycats+, for addon-create's copycat resolver. It publishes to no maven of its own,
     // only to Modrinth, whose maven serves any project's files under the synthetic group
@@ -176,14 +168,13 @@ afterEvaluate {
                 'group'                        : project.group,
                 'minecraft_version'            : minecraft_version,
                 'minecraft_version_range'      : minecraft_version_range,
-                'neoforge_version'             : neoforge_version,
-                'neoforge_version_range'       : neoforge_version_range,
-                'neoforge_loader_version_range': neoforge_loader_version_range,
+                'forge_version'                : forge_version,
+                'forge_version_range'          : forge_version_range,
+                'forge_loader_version_range'   : forge_loader_version_range,
                 'bluemap_version_range'        : bluemap_version_range,
                 'computercraft_version'        : computercraft_version,
                 'create_version'               : create_version,
                 'create_version_range'         : create_version_range,
-                'sable_version'                : sable_version,
                 'mod_name'                     : project.ext.mod_name,
                 'mod_author'                   : mod_author,
                 'mod_id'                       : project.ext.mod_id,
@@ -197,7 +188,7 @@ afterEvaluate {
             [(key): value instanceof String ? value.replace("\n", "\\\\n") : value]
         }
 
-        filesMatching(['META-INF/neoforge.mods.toml']) {
+        filesMatching(['META-INF/mods.toml']) {
             expand expandProps
         }
         filesMatching(['pack.mcmeta', '*.mixins.json']) {

@@ -1,17 +1,26 @@
-// A BlueMap3D NeoForge module. Applied by core and by every addon.
+// A BlueMap3D Forge module. Applied by core and by every addon.
 //
-// BlueMap3D is NeoForge-only (BlueMap, Create, Sable and CC:Tweaked are all NeoForge
-// on the target pack), so unlike the multiloader template this collapses to a single
-// loader and there is no common/ source-sharing configuration to do.
+// BlueMap3D is Forge-only (BlueMap, Create and CC:Tweaked are all Forge on the target
+// pack), so unlike the multiloader template this collapses to a single loader and there
+// is no common/ source-sharing configuration to do.
+//
+// Built with ModDevGradle's legacy Forge plugin. Code is written against official Mojang
+// names; the `jar` task is reobfuscated to SRG by `reobfJar`, whose output in build/libs
+// is the distributable jar. The un-reobfuscated jar lands in build/devlibs.
+//
+// Third-party mods are published in SRG names and must be remapped to official names to
+// compile against them. The plugin provides remapping, non-transitive configurations for
+// that: modCompileOnly, modImplementation, modRuntimeOnly, modApi, modCompileOnlyApi.
+// Plain project(...) dependencies between modules need no remapping.
 
 plugins {
     id 'bluemap3d-common'
     id 'bluemap3d-devserver'
-    id 'net.neoforged.moddev'
+    id 'net.neoforged.moddev.legacyforge'
 }
 
-neoForge {
-    version = neoforge_version
+legacyForge {
+    version = "${minecraft_version}-${forge_version}"
 
     parchment {
         minecraftVersion = parchment_minecraft
@@ -32,8 +41,13 @@ neoForge {
     }
 }
 
+// `modDevMods`: remaps SRG mod jars to official names before they reach `devMods`.
+obfuscation {
+    createRemappingConfiguration(configurations.devMods)
+}
+
 afterEvaluate {
-    neoForge {
+    legacyForge {
         mods {
             register(project.ext.mod_id) {
                 sourceSet sourceSets.main
@@ -43,6 +57,7 @@ afterEvaluate {
 }
 
 dependencies {
-    // The BlueMap API is provided at runtime by the BlueMap mod. Never bundle it.
+    // The BlueMap API is provided at runtime by the BlueMap mod. Never bundled, and not
+    // a mod jar, so it needs no remapping.
     compileOnly "de.bluecolored:bluemap-api:${bluemap_api_version}"
 }

@@ -14,19 +14,19 @@ ext {
 // zero addons and does nothing. That single rule is what makes the module split trivial
 // and lets core be published on its own.
 //
-// The only dependency beyond Minecraft and NeoForge is the BlueMap API, declared
+// The only dependency beyond Minecraft and Forge is the BlueMap API, declared
 // compileOnly by the bluemap3d-module convention plugin.
 
 publishMods {
-    file = tasks.named('jar', Jar).flatMap { it.archiveFile }
+    file = tasks.named('reobfJar', Jar).flatMap { it.archiveFile }
     changelog = providers.fileContents(project.layout.projectDirectory.file("CHANGELOG.md")).asText
     type = STABLE
     // Driven by the shared publish workflow. When true nothing is uploaded and
     // the release assets are written to the build directory instead.
     dryRun = providers.environmentVariable("PUBLISH_DRY_RUN").map { it == "true" }.getOrElse(false)
     version = "${project.version}-${minecraft_version}"
-    displayName = "BlueMap3D ${project.version} (${minecraft_version} NeoForge)"
-    modLoaders.add("neoforge")
+    displayName = "BlueMap3D ${project.version} (${minecraft_version} Forge)"
+    modLoaders.add("forge")
 
     def mcVersions = project.publish_game_versions.split(",").collect { it.trim() }
 
@@ -51,7 +51,7 @@ publishMods {
         discord {
             webhookUrl = providers.environmentVariable("DISCORD_WEBHOOK")
             username = "BlueMap3D"
-            content = "**BlueMap3D ${project.version}** released for Minecraft ${minecraft_version} (NeoForge)"
+            content = "**BlueMap3D ${project.version}** released for Minecraft ${minecraft_version} (Forge)"
         }
     }
 }

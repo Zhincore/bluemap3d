@@ -9,16 +9,19 @@ evaluationDependsOnChildren()
 // ---------------------------------------------------------------------------------
 // Bundle jar
 //
-// Interim distribution is ONE jar: core, with the three addons jar-in-jar'd. NeoForge
+// Interim distribution is ONE jar: core, with the two addons jar-in-jar'd. Forge
 // loads nested jars from META-INF/jarjar/ using metadata.json, so this is pure
-// packaging - no source changes, and no extra mod id. Publishing the four artifacts
+// packaging - no source changes, and no extra mod id. Publishing the three artifacts
 // separately later means not running this task, nothing more.
+//
+// Every jar here is a module's `reobfJar` output: the SRG-named jar that runs in
+// production. The `jar` task output is the official-names dev jar.
 //
 // Precedent for the shape: create-aeronautics-bundled.jar in the user's own pack JiJs
 // dev.eriksonn.aeronautics.aeronautics-neoforge.
 // ---------------------------------------------------------------------------------
 
-def addonPaths = [':addon-turtles', ':addon-sable', ':addon-create']
+def addonPaths = [':addon-turtles', ':addon-create']
 
 def bundleMetadata = tasks.register('bundleMetadata') {
     description = 'Generates META-INF/jarjar/metadata.json listing the nested addon jars.'
@@ -28,7 +31,7 @@ def bundleMetadata = tasks.register('bundleMetadata') {
     def ver = version.toString()
     def entries = addonPaths.collect { path ->
         def p = project(path)
-        [group: p.group.toString(), jar: p.tasks.named('jar', Jar).flatMap { it.archiveFile }]
+        [group: p.group.toString(), jar: p.tasks.named('reobfJar', Jar).flatMap { it.archiveFile }]
     }
     entries.each { inputs.file(it.jar) }
 
@@ -52,13 +55,13 @@ def bundleMetadata = tasks.register('bundleMetadata') {
 
 tasks.register('bundleJar', Jar) {
     group = 'build'
-    description = 'Builds the single-jar distribution: core with all three addons nested.'
+    description = 'Builds the single-jar distribution: core with both addons nested.'
     archiveBaseName = 'bluemap3d-bundle'
     archiveVersion = "${version}-${minecraft_version}"
     destinationDirectory = layout.buildDirectory.dir('libs')
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
-    def coreJar = project(':core').tasks.named('jar', Jar).flatMap { it.archiveFile }
+    def coreJar = project(':core').tasks.named('reobfJar', Jar).flatMap { it.archiveFile }
     inputs.file(coreJar)
 
     // core's classes, resources and toml become the outer mod. Its manifest is
@@ -81,7 +84,7 @@ tasks.register('bundleJar', Jar) {
     }
 
     addonPaths.each { path ->
-        from(project(path).tasks.named('jar', Jar)) {
+        from(project(path).tasks.named('reobfJar', Jar)) {
             into 'META-INF/jarjar'
         }
     }
@@ -90,5 +93,5 @@ tasks.register('bundleJar', Jar) {
     }
 }
 
-// Not wired into `assemble` on purpose: `./gradlew build` should build the four
+// Not wired into `assemble` on purpose: `./gradlew build` should build the three
 // publishable modules, and the bundle is a separate, explicit distribution step.
