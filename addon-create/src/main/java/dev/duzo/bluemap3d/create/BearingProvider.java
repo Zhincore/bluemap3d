@@ -157,9 +157,9 @@ public final class BearingProvider implements SceneObjectProvider {
     private static final long FNV_OFFSET = 0xcbf29ce484222325L;
 
     private static final ResourceLocation TOP_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/bearing/top");
+            new ResourceLocation("create", "block/bearing/top");
     private static final ResourceLocation TOP_WOODEN_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/bearing/top_wooden");
+            new ResourceLocation("create", "block/bearing/top_wooden");
 
     /** The cap's spin pivot, in the model's own 0..16 space: dead centre of the block. */
     private static final Vector3f MOTION_PIVOT = new Vector3f(8f, 8f, 8f);

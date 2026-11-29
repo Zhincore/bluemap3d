@@ -71,9 +71,9 @@ public record TrackModels(ResourceLocation tie, ResourceLocation leftRail, Resou
      * {@link CreateConfig#TRACK_MATERIALS} is off.
      */
     public static final TrackModels ANDESITE = new TrackModels(
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/tie"),
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/segment_left"),
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/segment_right"));
+            new ResourceLocation("create", "block/track/tie"),
+            new ResourceLocation("create", "block/track/segment_left"),
+            new ResourceLocation("create", "block/track/segment_right"));
 
     /**
      * Model directories whose {@code tie}/{@code segment_*} models are not curve-step

@@ -42,7 +42,7 @@ final class BogeyStyles {
     }
 
     private static ResourceLocation railways(String path) {
-        return ResourceLocation.fromNamespaceAndPath("railways", path);
+        return new ResourceLocation("railways", path);
     }
 
     // -----------------------------------------------------------------------------

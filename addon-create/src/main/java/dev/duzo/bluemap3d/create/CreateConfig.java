@@ -1,46 +1,46 @@
 package dev.duzo.bluemap3d.create;
 
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
  * This addon's own configuration, separate from core's.
  */
 public final class CreateConfig {
 
-    public static final ModConfigSpec SPEC;
+    public static final ForgeConfigSpec SPEC;
 
     /** Whether to draw curved track. See {@link CurvedTrackProvider}. */
-    public static final ModConfigSpec.BooleanValue CURVED_TRACK;
+    public static final ForgeConfigSpec.BooleanValue CURVED_TRACK;
 
     /** Side length, in blocks, of the grid curves are merged into before publishing. */
-    public static final ModConfigSpec.IntValue CURVE_GRID_SIZE;
+    public static final ForgeConfigSpec.IntValue CURVE_GRID_SIZE;
 
     /** Hard ceiling on the number of curve grid cells published per level. */
-    public static final ModConfigSpec.IntValue MAX_CURVE_OBJECTS;
+    public static final ForgeConfigSpec.IntValue MAX_CURVE_OBJECTS;
 
     /** Whether a curve is drawn in its own track material. See {@link TrackModels}. */
-    public static final ModConfigSpec.BooleanValue TRACK_MATERIALS;
+    public static final ForgeConfigSpec.BooleanValue TRACK_MATERIALS;
 
     /** Log what track discovery and cell building actually saw. See CurvedTrackProvider. */
-    public static final ModConfigSpec.BooleanValue VERBOSE;
+    public static final ForgeConfigSpec.BooleanValue VERBOSE;
 
     /** Whether to draw the rotating bearing cap. See {@link BearingProvider}. */
-    public static final ModConfigSpec.BooleanValue BEARING_CAPS;
+    public static final ForgeConfigSpec.BooleanValue BEARING_CAPS;
 
     /** Hard ceiling on the number of bearing caps published per level. */
-    public static final ModConfigSpec.IntValue MAX_BEARING_CAPS;
+    public static final ForgeConfigSpec.IntValue MAX_BEARING_CAPS;
 
     /** Ceiling on how many bearing poses {@link BearingProvider} remembers per level. */
-    public static final ModConfigSpec.IntValue MAX_BEARING_CACHE_ENTRIES;
+    public static final ForgeConfigSpec.IntValue MAX_BEARING_CACHE_ENTRIES;
 
     /** Whether to draw the train station flag. See {@link StationFlagProvider}. */
-    public static final ModConfigSpec.BooleanValue STATION_FLAGS;
+    public static final ForgeConfigSpec.BooleanValue STATION_FLAGS;
 
     /** Hard ceiling on the number of station flags published per level. */
-    public static final ModConfigSpec.IntValue MAX_STATION_FLAGS;
+    public static final ForgeConfigSpec.IntValue MAX_STATION_FLAGS;
 
     static {
-        ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
+        ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
 
         builder.comment("Curved Create track has no blocks of its own - Create draws it from a",
                         "bezier at render time - so without this it is simply invisible on the map.")

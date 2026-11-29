@@ -188,27 +188,27 @@ public final class ContraptionProvider implements SceneObjectProvider {
     // type id in its "id" field, so an nbt dump of an assembled train reads "create:bogey"
     // or "railways:bogey" and looks like the block id while being nothing of the sort.
     // create:small_bogey and create:large_bogey are the real block ids - confirmed against
-    // Create 6.0.10-280's own assets/create/blockstates/{small,large}_bogey.json and its
+    // Create 6.0.8's own assets/create/blockstates/{small,large}_bogey.json and its
     // block.create.small_bogey lang key. Do not "correct" these to create:bogey.
     private static final ResourceLocation SMALL_BOGEY =
-            ResourceLocation.fromNamespaceAndPath("create", "small_bogey");
+            new ResourceLocation("create", "small_bogey");
     private static final ResourceLocation LARGE_BOGEY =
-            ResourceLocation.fromNamespaceAndPath("create", "large_bogey");
+            new ResourceLocation("create", "large_bogey");
 
     private static final ResourceLocation BOGEY_FRAME_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_frame");
+            new ResourceLocation("create", "block/track/bogey/bogey_frame");
     static final ResourceLocation SMALL_BOGEY_WHEEL_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_wheel");
+            new ResourceLocation("create", "block/track/bogey/bogey_wheel");
     static final ResourceLocation LARGE_BOGEY_WHEEL_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_drive_wheel");
+            new ResourceLocation("create", "block/track/bogey/bogey_drive_wheel");
     private static final ResourceLocation BOGEY_DRIVE_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_drive");
+            new ResourceLocation("create", "block/track/bogey/bogey_drive");
     private static final ResourceLocation BOGEY_DRIVE_BELT_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_drive_belt");
+            new ResourceLocation("create", "block/track/bogey/bogey_drive_belt");
     private static final ResourceLocation BOGEY_PISTON_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_drive_piston");
+            new ResourceLocation("create", "block/track/bogey/bogey_drive_piston");
     static final ResourceLocation BOGEY_PIN_MODEL =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track/bogey/bogey_drive_wheel_pin");
+            new ResourceLocation("create", "block/track/bogey/bogey_drive_wheel_pin");
 
     // Where the parts sit relative to the bogey block, and how fast the wheels should
     // turn. Create's own placement lives in StandardBogeyRenderer, a client class a
@@ -566,7 +566,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
         // exists, or hands back whatever was last persisted otherwise; either way the
         // "Entity" tag it produces is the same one Create's own respawn path reads.
         entry.seeded = true;
-        CompoundTag entityTag = carriage.write(new DimensionPalette(), level.registryAccess()).getCompound("Entity");
+        CompoundTag entityTag = carriage.write(new DimensionPalette()).getCompound("Entity");
         if (entityTag.isEmpty()) {
             return;
         }

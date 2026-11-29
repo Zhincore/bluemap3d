@@ -174,11 +174,11 @@ public final class StationFlagProvider implements SceneObjectProvider {
     private static final long FNV_OFFSET = 0xcbf29ce484222325L;
 
     private static final ResourceLocation FLAG_OFF =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track_station/flag_off");
+            new ResourceLocation("create", "block/track_station/flag_off");
     private static final ResourceLocation FLAG_ON =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track_station/flag_on");
+            new ResourceLocation("create", "block/track_station/flag_on");
     private static final ResourceLocation FLAG_ASSEMBLE =
-            ResourceLocation.fromNamespaceAndPath("create", "block/track_station/flag_assemble");
+            new ResourceLocation("create", "block/track_station/flag_assemble");
 
     /** {@code StationRenderer.transformFlag}'s own {@code p}: 1/512, in block units. */
     private static final float FLAG_P = 1f / 512f;

@@ -194,7 +194,7 @@ public final class CurvedTrackProvider implements SceneObjectProvider {
 
     /**
      * The four block model names Create's {@code track.json} blockstate loads with
-     * {@code "loader": "neoforge:obj"} rather than plain {@code elements} JSON - see the
+     * {@code "loader": "forge:obj"} rather than plain {@code elements} JSON - see the
      * class header. Named here instead of the {@link TrackShape} values that happen to use
      * them today, so a future Create version that renames a shape but keeps its model is
      * still caught, and a shape that reuses one of these names for a different model is not

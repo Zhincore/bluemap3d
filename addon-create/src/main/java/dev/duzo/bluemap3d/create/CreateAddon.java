@@ -2,12 +2,12 @@ package dev.duzo.bluemap3d.create;
 
 import dev.duzo.bluemap3d.api.BlueMap3D;
 import dev.duzo.bluemap3d.create.copycat.CopycatAppearances;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.ModContainer;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.fml.config.ModConfig;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.fml.config.ModConfig;
+import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
 /**
  * Registers this addon's providers and its own config. See {@link ContraptionProvider},
@@ -31,10 +31,10 @@ public final class CreateAddon {
     private final ContraptionProvider contraptions = new ContraptionProvider();
     private final StationFlagProvider stationFlags = new StationFlagProvider();
 
-    public CreateAddon(ModContainer container) {
-        container.registerConfig(ModConfig.Type.SERVER, CreateConfig.SPEC);
-        NeoForge.EVENT_BUS.register(chunks);
-        NeoForge.EVENT_BUS.register(this);
+    public CreateAddon(FMLJavaModLoadingContext context) {
+        context.registerConfig(ModConfig.Type.SERVER, CreateConfig.SPEC);
+        MinecraftForge.EVENT_BUS.register(chunks);
+        MinecraftForge.EVENT_BUS.register(this);
         // Before the providers, so a contraption published on the very first tick already
         // has its copycats' resolver to ask.
         BlueMap3D.registerAppearanceResolver(new CopycatAppearances());
