@@ -65,7 +65,7 @@ public interface BlockAppearanceResolver {
         if (blockEntity.getLevel() == null) {
             return null;
         }
-        return resolve(state, blockEntity.saveWithoutMetadata(blockEntity.getLevel().registryAccess()));
+        return resolve(state, blockEntity.saveWithoutMetadata());
     }
 
     /**
@@ -89,6 +89,6 @@ public interface BlockAppearanceResolver {
         if (blockEntity.getLevel() == null) {
             return 0L;
         }
-        return fingerprint(blockEntity.saveWithoutMetadata(blockEntity.getLevel().registryAccess()));
+        return fingerprint(blockEntity.saveWithoutMetadata());
     }
 }

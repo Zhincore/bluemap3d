@@ -474,8 +474,13 @@ public final class ResourcePackSource implements BlockModelSource {
         return "assets/" + loc.getNamespace() + "/models/" + path + ".json";
     }
 
+    /** Forge's OBJ model loader, under its Forge id or the NeoForge one. */
     private static boolean isObjLoader(JsonObject model) {
-        return model.has("loader") && "neoforge:obj".equals(model.get("loader").getAsString());
+        if (!model.has("loader")) {
+            return false;
+        }
+        String loader = model.get("loader").getAsString();
+        return "forge:obj".equals(loader) || "neoforge:obj".equals(loader);
     }
 
     /**

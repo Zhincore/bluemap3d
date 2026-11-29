@@ -1,46 +1,46 @@
 package dev.duzo.bluemap3d;
 
-import net.neoforged.neoforge.common.ModConfigSpec;
+import net.minecraftforge.common.ForgeConfigSpec;
 
 /**
  * Core's configuration. Everything here is server-side.
  */
 public final class Config {
 
-    public static final ModConfigSpec SPEC;
+    public static final ForgeConfigSpec SPEC;
 
     /** How often the live transform feed is republished, in ticks. */
-    public static final ModConfigSpec.IntValue PUBLISH_INTERVAL_TICKS;
+    public static final ForgeConfigSpec.IntValue PUBLISH_INTERVAL_TICKS;
 
     /** Hard ceiling on the blocks in one object, so one absurd ship cannot stall a tick. */
-    public static final ModConfigSpec.IntValue MAX_BLOCKS_PER_OBJECT;
+    public static final ForgeConfigSpec.IntValue MAX_BLOCKS_PER_OBJECT;
 
     /** Ceiling on the independently turning parts one object may have. */
-    public static final ModConfigSpec.IntValue MAX_SPIN_NODES_PER_OBJECT;
+    public static final ForgeConfigSpec.IntValue MAX_SPIN_NODES_PER_OBJECT;
 
     /** Hard ceiling on the attachments in one object, for the volumes maxBlocksPerObject cannot see. */
-    public static final ModConfigSpec.IntValue MAX_ATTACHMENTS_PER_OBJECT;
+    public static final ForgeConfigSpec.IntValue MAX_ATTACHMENTS_PER_OBJECT;
 
     /** Minimum seconds between forcing a viewer's browser to re-download terrain tiles. */
-    public static final ModConfigSpec.IntValue TILE_RELOAD_MIN_SECONDS;
+    public static final ForgeConfigSpec.IntValue TILE_RELOAD_MIN_SECONDS;
 
     /** Whether to read real block models and textures rather than only map colours. */
-    public static final ModConfigSpec.BooleanValue USE_RESOURCE_PACKS;
+    public static final ForgeConfigSpec.BooleanValue USE_RESOURCE_PACKS;
 
     /** Best-effort attempt to hide live-drawn blocks from BlueMap's tiles. See the comment. */
-    public static final ModConfigSpec.BooleanValue HIDE_LIVE_BLOCKS;
+    public static final ForgeConfigSpec.BooleanValue HIDE_LIVE_BLOCKS;
 
     /** Draw unmodelled blocks from their voxel shape rather than as a coloured cube. */
-    public static final ModConfigSpec.BooleanValue SHAPE_FALLBACK;
+    public static final ForgeConfigSpec.BooleanValue SHAPE_FALLBACK;
 
     /**
      * Extra jars, zips or directories to search for block models and textures, in
      * priority order.
      */
-    public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> ASSET_SOURCES;
+    public static final ForgeConfigSpec.ConfigValue<java.util.List<? extends String>> ASSET_SOURCES;
 
     static {
-        ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
+        ForgeConfigSpec.Builder builder = new ForgeConfigSpec.Builder();
 
         builder.comment("BlueMap3D renders real 3D geometry inside BlueMap's three.js scene.",
                         "With no addons installed this mod does nothing at all.")
@@ -118,7 +118,7 @@ public final class Config {
                         "automatically; this is for the vanilla client jar and resource packs.",
                         "BlueMap's own resourcepacks directory is picked up automatically too.",
                         "Example: [\"resourcepacks/Faithful.zip\", \"client-1.21.1.jar\"]")
-                .defineList("sources", java.util.List.of(), () -> "", o -> o instanceof String);
+                .defineList("sources", java.util.List.of(), o -> o instanceof String);
 
             SHAPE_FALLBACK = builder
                 .comment("EXPERIMENTAL. Before giving up on a block and drawing it as a",
