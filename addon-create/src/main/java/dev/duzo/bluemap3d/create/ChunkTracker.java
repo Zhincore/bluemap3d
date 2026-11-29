@@ -20,8 +20,9 @@ import java.util.concurrent.ConcurrentHashMap;
  * using public API. Kept as its own copy here rather than shared, since the two addons
  * are independent Gradle modules with no dependency between them.
  *
- * <p>{@link BearingProvider} uses this to slice a discovery scan across publishes rather
- * than walking every loaded chunk every time - see that class for why.
+ * <p>{@link BearingProvider} and {@link WaterWheelProvider} use this to slice a discovery
+ * scan across publishes rather than walking every loaded chunk every time - see
+ * {@link BearingProvider} for why.
  */
 public final class ChunkTracker {
 

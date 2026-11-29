@@ -11,7 +11,8 @@ import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext;
 
 /**
  * Registers this addon's providers and its own config. See {@link ContraptionProvider},
- * {@link CurvedTrackProvider}, {@link BearingProvider} and {@link StationFlagProvider}.
+ * {@link CurvedTrackProvider}, {@link BearingProvider}, {@link StationFlagProvider} and
+ * {@link WaterWheelProvider}.
  *
  * <p>Also registers the {@link CopycatAppearances} resolver. That lives in the addon rather
  * than in core because copycats are Create's, and it serves every provider that meshes
@@ -23,15 +24,17 @@ public final class CreateAddon {
 
     public static final String MOD_ID = "bluemap3d_create";
 
-    // BearingProvider needs to know which chunks are loaded without scanning the level for
-    // them - see ChunkTracker and BearingProvider's own class header - so both it and the
-    // provider that reads it are kept as fields rather than built inline below.
+    // BearingProvider and WaterWheelProvider need to know which chunks are loaded without
+    // scanning the level for them - see ChunkTracker and BearingProvider's own class header -
+    // so the tracker and the providers that read it are kept as fields rather than built
+    // inline below.
     private final ChunkTracker chunks = new ChunkTracker();
     // Where and when the providers' unloaded-chunk caches are saved; see CacheStore.
     private final CacheStore caches = new CacheStore();
     private final BearingProvider bearings = new BearingProvider(chunks, caches);
     private final ContraptionProvider contraptions = new ContraptionProvider(caches);
     private final StationFlagProvider stationFlags = new StationFlagProvider(caches);
+    private final WaterWheelProvider waterWheels = new WaterWheelProvider(chunks, caches);
 
     public CreateAddon(FMLJavaModLoadingContext context) {
         context.registerConfig(ModConfig.Type.SERVER, CreateConfig.SPEC);
@@ -45,6 +48,7 @@ public final class CreateAddon {
         BlueMap3D.register(new CurvedTrackProvider());
         BlueMap3D.register(bearings);
         BlueMap3D.register(stationFlags);
+        BlueMap3D.register(waterWheels);
     }
 
     @SubscribeEvent
@@ -57,5 +61,6 @@ public final class CreateAddon {
         bearings.clear();
         contraptions.clear();
         stationFlags.clear();
+        waterWheels.clear();
     }
 }

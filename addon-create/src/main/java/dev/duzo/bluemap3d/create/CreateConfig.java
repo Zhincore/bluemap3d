@@ -36,6 +36,15 @@ public final class CreateConfig {
     /** Ceiling on how many contraption snapshots {@link ContraptionProvider} remembers per level. */
     public static final ForgeConfigSpec.IntValue MAX_CONTRAPTION_CACHE_ENTRIES;
 
+    /** Whether to draw water wheels. See {@link WaterWheelProvider}. */
+    public static final ForgeConfigSpec.BooleanValue WATER_WHEELS;
+
+    /** Hard ceiling on the number of water wheels published per level. */
+    public static final ForgeConfigSpec.IntValue MAX_WATER_WHEELS;
+
+    /** Ceiling on how many water wheels {@link WaterWheelProvider} remembers per level. */
+    public static final ForgeConfigSpec.IntValue MAX_WATER_WHEEL_CACHE_ENTRIES;
+
     /** Whether to draw the train station flag. See {@link StationFlagProvider}. */
     public static final ForgeConfigSpec.BooleanValue STATION_FLAGS;
 
@@ -149,6 +158,41 @@ public final class CreateConfig {
                         "world backup; this bounds memory and file size, it is not a correctness",
                         "knob.")
                 .defineInRange("maxContraptionCacheEntries", 1024, 1, 1_000_000);
+
+        builder.pop();
+
+        builder.comment("A water wheel's wheel is drawn entirely by Create's own renderer - the",
+                        "block model BlueMap reads is only the casing it turns on, and a large",
+                        "wheel has no drawn block model at all - so without this every water",
+                        "wheel on the map is missing.")
+                .push("waterWheels");
+
+        WATER_WHEELS = builder
+                .comment("Draw water wheels and large water wheels, in the wood they are made of,",
+                        "turning at the rate they actually turn in game.",
+                        "",
+                        "On by default. Large water wheel blocks are always left out of BlueMap's",
+                        "own tiles, since the game never draws them as plain blocks either.")
+                .define("waterWheels", true);
+
+        MAX_WATER_WHEELS = builder
+                .comment("Refuse to publish more than this many water wheels for one level.",
+                        "",
+                        "Hit once and logged once, rather than degrading silently: the excess",
+                        "wheels are simply left off the map until the count drops back down or",
+                        "this is raised.")
+                .defineInRange("maxWaterWheels", 256, 1, 100_000);
+
+        MAX_WATER_WHEEL_CACHE_ENTRIES = builder
+                .comment("A water wheel in an unloaded chunk cannot be scanned for there - this",
+                        "addon instead remembers its last known state and keeps publishing that,",
+                        "still turning at its last rate, until its chunk loads again. This bounds",
+                        "how many of those remembered wheels are kept at once; the least recently",
+                        "seen ones are dropped first once the ceiling is hit. The cache is saved in",
+                        "BlueMap's data folder (bluemap3d/cache), so it survives a restart but is",
+                        "not part of a world backup; this bounds memory and file size, it is not",
+                        "a correctness knob.")
+                .defineInRange("maxWaterWheelCacheEntries", 4096, 1, 1_000_000);
 
         builder.pop();
 
