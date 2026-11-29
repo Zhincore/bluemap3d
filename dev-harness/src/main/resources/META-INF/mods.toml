@@ -1,7 +1,6 @@
 modLoader="javafml"
-loaderVersion="${neoforge_loader_version_range}"
+loaderVersion="${forge_loader_version_range}"
 license="${license}"
-issueTrackerURL="https://github.com/duzos/BlueMap3D/issues"
 
 [[mods]]
 modId="${mod_id}"
@@ -12,23 +11,22 @@ description='''${description}'''
 displayTest="IGNORE_ALL_VERSION"
 
 [[dependencies.${mod_id}]]
-modId="neoforge"
-type="required"
-versionRange="${neoforge_version_range}"
+modId="forge"
+mandatory=true
+versionRange="${forge_version_range}"
 ordering="NONE"
 side="SERVER"
 
 [[dependencies.${mod_id}]]
 modId="minecraft"
-type="required"
+mandatory=true
 versionRange="${minecraft_version_range}"
 ordering="NONE"
 side="SERVER"
 
-# BlueMap provides the API this mod extends and the web root it publishes into.
 [[dependencies.${mod_id}]]
-modId="bluemap"
-type="required"
-versionRange="${bluemap_version_range}"
+modId="bluemap3d"
+mandatory=true
+versionRange="[${version},)"
 ordering="AFTER"
 side="SERVER"

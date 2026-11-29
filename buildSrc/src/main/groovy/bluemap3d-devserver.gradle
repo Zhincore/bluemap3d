@@ -10,9 +10,11 @@
 //
 // A module opts into extra mods and world content two ways:
 //
-//   dependencies { devMods "cc.tweaked:cc-tweaked-1.21.1-forge:1.120.0" }
+//   dependencies { modDevMods "cc.tweaked:cc-tweaked-1.20.1-forge:1.120.0" }
 //
-//     Resolved from maven and dropped into run/server/mods. Non-transitive: mod jars
+//     Resolved from maven, remapped from SRG to the official names the dev runtime
+//     uses, and dropped into run/server/mods. `modDevMods` is created by the
+//     bluemap3d-module plugin and feeds `devMods`. Non-transitive: mod jars
 //     bundle what they need, and pulling their compile graph in would drag half of
 //     Maven Central into a mods folder.
 //
@@ -59,8 +61,8 @@ tasks.register('prepareDevServer') {
         } else {
             logger.warn("""
                 No BlueMap jar found. Without it there is no map to look at.
-                Either put bluemap-<version>-neoforge.jar in ${mods}, or re-run with
-                  -Pbluemap_jar=/path/to/bluemap-5.7-neoforge.jar
+                Either put bluemap-<version>-forge.jar in ${mods}, or re-run with
+                  -Pbluemap_jar=/path/to/bluemap-<version>-forge.jar
                 """.stripIndent())
         }
 
@@ -176,7 +178,7 @@ def findBlueMapJar() {
     ]
     for (root in roots) {
         if (root.isDirectory()) {
-            def hit = root.listFiles()?.find { it.name ==~ /bluemap-.*-neoforge\.jar/ }
+            def hit = root.listFiles()?.find { it.name ==~ /bluemap-.*-forge.*\.jar/ }
             if (hit) {
                 return hit
             }

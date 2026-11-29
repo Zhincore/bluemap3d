@@ -11,6 +11,6 @@ repositories {
 }
 
 dependencies {
-    implementation 'net.neoforged.moddev:net.neoforged.moddev.gradle.plugin:2.0.143'
+    implementation 'net.neoforged.moddev.legacyforge:net.neoforged.moddev.legacyforge.gradle.plugin:2.0.143'
     implementation 'me.modmuss50.mod-publish-plugin:me.modmuss50.mod-publish-plugin.gradle.plugin:2.1.1'
 }
