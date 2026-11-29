@@ -1,10 +1,10 @@
 package dev.duzo.bluemap3d.turtles;
 
 import dev.duzo.bluemap3d.api.BlueMap3D;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.minecraftforge.eventbus.api.SubscribeEvent;
+import net.minecraftforge.fml.common.Mod;
+import net.minecraftforge.common.MinecraftForge;
+import net.minecraftforge.event.server.ServerStoppedEvent;
 
 /**
  * Registers the turtle provider. That is the whole addon.
@@ -20,8 +20,8 @@ public final class TurtleAddon {
     private final ChunkTracker chunks = new ChunkTracker();
 
     public TurtleAddon() {
-        NeoForge.EVENT_BUS.register(chunks);
-        NeoForge.EVENT_BUS.register(this);
+        MinecraftForge.EVENT_BUS.register(chunks);
+        MinecraftForge.EVENT_BUS.register(this);
         BlueMap3D.register(new TurtleProvider(chunks));
     }
 

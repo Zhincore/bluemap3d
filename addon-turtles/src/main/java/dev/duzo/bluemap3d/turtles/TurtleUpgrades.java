@@ -16,8 +16,8 @@ import java.util.Map;
  *
  * <p>Upgrades are not in the block state - they live in the block entity and are drawn by
  * CC's own renderer - so a turtle meshed from its block state alone comes out bare. They are
- * read here from the saved data as {@code LeftUpgrade}/{@code RightUpgrade}, each a compound
- * holding an upgrade {@code id}, which keeps this addon off CC's classes exactly like the
+ * read here from the saved data as {@code LeftUpgrade}/{@code RightUpgrade}, each a string
+ * holding the upgrade id, which keeps this addon off CC's classes exactly like the
  * label and computer id already are.
  *
  * <h2>Two kinds of upgrade, two levels of fidelity</h2>
@@ -46,15 +46,15 @@ final class TurtleUpgrades {
 
     /** CC's mount plate, used for anything without a model of its own. */
     private static final ResourceLocation MOUNT_LEFT =
-            ResourceLocation.fromNamespaceAndPath("computercraft", "block/turtle_upgrade_base_left");
+            new ResourceLocation("computercraft", "block/turtle_upgrade_base_left");
     private static final ResourceLocation MOUNT_RIGHT =
-            ResourceLocation.fromNamespaceAndPath("computercraft", "block/turtle_upgrade_base_right");
+            new ResourceLocation("computercraft", "block/turtle_upgrade_base_right");
 
     /**
      * Upgrade id to model name stem, for the upgrades CC ships real geometry for.
      *
      * <p>Ids confirmed from CC's own datapack under
-     * {@code data/*}/computercraft/turtle_upgrade/}. Modems have on and off variants; off is
+     * {@code data/*/computercraft/turtle_upgrades/}. Modems have on and off variants; off is
      * used because whether a modem is transmitting is not visible in the block entity's
      * saved data.
      */
@@ -96,7 +96,7 @@ final class TurtleUpgrades {
         String stem = PERIPHERAL_MODELS.get(upgradeId);
         if (stem != null) {
             out.add(new ModelAttachment(BlockPos.ZERO,
-                    ResourceLocation.fromNamespaceAndPath("computercraft",
+                    new ResourceLocation("computercraft",
                             "block/" + stem + (left ? "_left" : "_right")),
                     Map.of()));
             return;
@@ -110,7 +110,7 @@ final class TurtleUpgrades {
             return;
         }
         out.add(new ModelAttachment(BlockPos.ZERO,
-                ResourceLocation.fromNamespaceAndPath(item.getNamespace(), "item/" + item.getPath()),
+                new ResourceLocation(item.getNamespace(), "item/" + item.getPath()),
                 Map.of(),
                 toolTransform(left)));
     }
@@ -147,10 +147,6 @@ final class TurtleUpgrades {
 
     /** The upgrade id under a key, or empty if nothing is fitted there. */
     private static String upgradeId(CompoundTag tag, String key) {
-        if (!tag.contains(key, Tag.TAG_COMPOUND)) {
-            return "";
-        }
-        String id = tag.getCompound(key).getString("id");
-        return id == null ? "" : id;
+        return tag.contains(key, Tag.TAG_STRING) ? tag.getString(key) : "";
     }
 }
