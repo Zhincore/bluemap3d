@@ -15,6 +15,7 @@ import dev.duzo.bluemap3d.api.BlockVolume;
 import dev.duzo.bluemap3d.api.BlueMap3D;
 import dev.duzo.bluemap3d.api.ModelAttachment;
 import dev.duzo.bluemap3d.api.SceneObject;
+import dev.duzo.bluemap3d.api.SceneObject.AngularVelocity;
 import dev.duzo.bluemap3d.api.SceneObjectProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
@@ -238,6 +239,12 @@ public final class ContraptionProvider implements SceneObjectProvider {
 
     /** Entry layout version of {@link #CONTRAPTION_DATA_NAME}; see {@link #readContraption}. */
     private static final int CONTRAPTION_DATA_VERSION = 2;
+
+    /**
+     * Degrees per tick per RPM: Create's {@code KineticBlockEntity.convertToAngular},
+     * {@code speed * 360 / 60 / 20}. The same constant {@link BearingProvider} quantises by.
+     */
+    private static final float RPM_DEGREES_PER_TICK = 0.3f;
 
     /** How far a live contraption may move from its saved sample before it is re-saved. */
     private static final double SAVE_POSITION_TOLERANCE_SQR = 1.0e-4;
@@ -706,7 +713,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
                         + "(chunk {}: entities loaded {}, ticking {})", objectId, chunk, entitiesLoaded, entitiesTicking);
             }
             out.add(sceneObjectOf(objectId, cached.volume, cached.version, pose.position(),
-                    pose.rotationAt(gameTime), level.dimension()));
+                    pose.rotationAt(gameTime), level.dimension(), angularVelocityOf(pose.spin())));
         }
         return out;
     }
@@ -783,7 +790,8 @@ public final class ContraptionProvider implements SceneObjectProvider {
             cache.saved.setDirty();
         }
 
-        return sceneObjectOf(objectId, geometry.volume(), geometry.version(), position, rotation, dimension);
+        return sceneObjectOf(objectId, geometry.volume(), geometry.version(), position, rotation, dimension,
+                angularVelocityOf(pose.spin()));
     }
 
     /**
@@ -897,6 +905,40 @@ public final class ContraptionProvider implements SceneObjectProvider {
     }
 
     /**
+     * The angular velocity the browser turns a bearing-driven contraption at, or
+     * {@code null} for none - see {@link SceneObject#angularVelocity()}.
+     *
+     * <p>Quantised to whole RPM exactly the way {@link BearingProvider} quantises its cap -
+     * {@code round(degreesPerTick / 0.3)}, then {@code rpm * PI / 30} radians per second -
+     * so the sails and the cap beside them are turned by the browser at the same rate. The
+     * phase stays honest without the fraction: every sample the browser receives is the
+     * real angle (or, unloaded, {@link Pose#rotationAt}'s extrapolation of the raw step),
+     * and the browser glides onto it. Below half an RPM this is {@code null} and the object
+     * goes back to plain interpolation, the same threshold at which the cap stops.
+     *
+     * <p>The axis and sign are {@link Spin}'s own, the same {@link Pose#rotationAt} turns
+     * by - a world-space axis applied on the left of the rotation - which is also what the
+     * API's world-space axis means, so the browser's continuous turn and the server's
+     * extrapolation of an unloaded entry run the same way. The browser starts from each
+     * sample afresh, so an unloaded entry's already-advanced rotation is not advanced twice.
+     * The conversion from ticks assumes 20 per second; see the API on what a slower server
+     * looks like.
+     */
+    private static AngularVelocity angularVelocityOf(Spin spin) {
+        float radiansPerTick = spin.radiansPerTick();
+        if (radiansPerTick == 0f) {
+            return null;
+        }
+        // Signed before rounding, as the cap does: Math.round breaks a .5 tie upwards, so
+        // rounding the magnitude instead would disagree with the cap for negative rates.
+        long rpm = Math.round(Math.toDegrees(radiansPerTick) / RPM_DEGREES_PER_TICK);
+        if (rpm == 0) {
+            return null;
+        }
+        return new AngularVelocity(spin.axis(), (float) (rpm * Math.PI / 30.0));
+    }
+
+    /**
      * Walks {@code Create.RAILWAYS.trains} rather than any entity list, so a train carries
      * on being drawn while every one of its carriages is between ticking chunks - see the
      * class header.
@@ -950,7 +992,8 @@ public final class ContraptionProvider implements SceneObjectProvider {
                 Quaternionf rotation = trainRotationOf(leading, trailing, entry.initialYawDegrees);
                 ResourceLocation dim = level.dimension().location();
                 String objectId = dim.getNamespace() + "/" + dim.getPath() + "/" + train.id + "/" + index;
-                out.add(sceneObjectOf(objectId, entry.volume, entry.version, position, rotation, level.dimension()));
+                out.add(sceneObjectOf(objectId, entry.volume, entry.version, position, rotation, level.dimension(),
+                        null));
             }
         }
 
@@ -1029,10 +1072,19 @@ public final class ContraptionProvider implements SceneObjectProvider {
         entry.initialYawDegrees = initialOrientation.toYRot();
     }
 
-    /** Builds the {@link SceneObject} both contraption paths return, differing only in id. */
+    /**
+     * Builds the {@link SceneObject} both contraption paths return, differing in id and in
+     * {@code angularVelocity}, which a carriage never has.
+     */
     private static SceneObject sceneObjectOf(String objectId, Supplier<BlockVolume> volume, long version,
-                                              Vec3 position, Quaternionf rotation, ResourceKey<Level> dimension) {
+                                              Vec3 position, Quaternionf rotation, ResourceKey<Level> dimension,
+                                              AngularVelocity angularVelocity) {
         return new SceneObject() {
+            @Override
+            public AngularVelocity angularVelocity() {
+                return angularVelocity;
+            }
+
             @Override
             public String id() {
                 return objectId;

@@ -8,6 +8,7 @@
 - an appearance can be made of free faces - slopes, triangles, rotated bars - not just boxes, with the texture read from the flat face a bent one came from.
 - an appearance can spin. it becomes its own animated node, sharing `maxSpinNodesPerObject` with animated attachments, which keep their share first.
 - `BlockAppearanceResolver.resolve` has a live block entity form, for appearances that depend on state the saved tag does not carry.
+- `SceneObject.angularVelocity` lets an object say it is turning steadily about a world axis. the browser then turns it smoothly every frame and glides onto each new sample, instead of stepping through samples half a second behind. the feed gains an optional `spin` per object and a `serverMs` when any object has one; objects without it are unchanged, and an older cached browser script just ignores both.
 
 ## CHANGED
 

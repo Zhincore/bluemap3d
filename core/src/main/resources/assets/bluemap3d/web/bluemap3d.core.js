@@ -44,7 +44,7 @@
 
     var FEED_URL = "assets/bluemap3d/entities3d.json";
     var LOG = "[BlueMap3D]";
-    var BUILD = "core-10";
+    var BUILD = "core-11";
 
     /* Verbose per-poll diagnostics. Off by default - at two polls a second it is a lot of
      * console for a working install. Turn it on at runtime with
@@ -89,7 +89,34 @@
      * well below "the tab was actually away for a while". */
     var MAX_RATE_DT_SECONDS = 1;
 
-    /* id -> { mesh, meshUrl, from, to, label } */
+    /* Objects that state an angular velocity (a row's "spin": axis then signed radians per
+     * second, world space) are not drawn through the delayed slerp. Their rotation is the
+     * newest sample turned on at that rate from the moment it was taken, every frame, so a
+     * steadily turning windmill turns steadily however late or early the next poll is.
+     *
+     * Each new sample is a fresh prediction. Whatever separates it from what is on screen
+     * at that instant becomes a correction rotation, applied on top of the prediction and
+     * decaying towards nothing with this time constant - the object glides onto the new
+     * phase instead of snapping to it. A server running below 20 ticks per second, whose
+     * samples therefore trail the wall-clock prediction a little every interval, is
+     * absorbed the same way. */
+    var SPIN_CORRECTION_TAU_MS = 250;
+    /* Past this much disagreement the correction is not worth gliding through - a
+     * reversal, a re-assembly, a long desync - so the object snaps to the new prediction. */
+    var SPIN_SNAP_RADIANS = Math.PI / 2;
+    /* Axes less aligned than this (after folding the rate's sign into the axis) count as a
+     * different spin altogether, which also snaps. */
+    var SPIN_AXIS_SNAP_DOT = 0.99;
+    /* How fast the remembered smallest clock offset may creep up per feed, in ms, so a
+     * clock that is adjusted later is eventually followed rather than trusted forever. */
+    var SERVER_OFFSET_RELAX_MS = 2;
+    /* The smallest (browser wall clock - feed.serverMs) seen so far: the clock skew between
+     * the two machines plus the shortest delivery time. Comparing each feed against it
+     * gives how much older than that one feed is, which needs no agreement between the
+     * clocks - the skew is in both numbers and cancels. */
+    var serverOffsetMs = null;
+
+    /* id -> { mesh, meshUrl, from, to, label, spin } */
     var objects = Object.create(null);
     /* meshUrl -> Promise<{geometry, material}> */
     var meshCache = Object.create(null);
@@ -125,6 +152,7 @@
         THREE = window.BlueMap.Three;
         viewer = window.bluemap.mapViewer;
         _scratch = new THREE.Quaternion();
+        _spinCorrection = new THREE.Quaternion();
         UP = new THREE.Vector3(0, 1, 0);
 
         root = new THREE.Group();
@@ -273,6 +301,18 @@
         var now = performance.now();
         var present = Object.create(null);
 
+        /* When the rotations in this feed were sampled, on this browser's own clock. A feed
+         * without serverMs (an older server, or no spinning objects) is taken as fresh,
+         * which is all the old interpolation ever assumed. */
+        var sampleTime = now;
+        if (typeof feed.serverMs === "number" && isFinite(feed.serverMs)) {
+            var offset = Date.now() - feed.serverMs;
+            serverOffsetMs = serverOffsetMs === null
+                ? offset
+                : Math.min(offset, serverOffsetMs + SERVER_OFFSET_RELAX_MS);
+            sampleTime = now - Math.max(0, offset - serverOffsetMs);
+        }
+
         (feed.objects || []).forEach(function (row) {
             present[row.id] = true;
             var entry = objects[row.id];
@@ -285,7 +325,8 @@
                     from: null,
                     to: null,
                     odometer: 0,
-                    segmentTravel: 0
+                    segmentTravel: 0,
+                    spin: null
                 };
             }
             entry.dimension = row.dimension;
@@ -324,6 +365,7 @@
              * first sample rather than sliding in from the origin. */
             entry.from = entry.to || sample;
             entry.to = sample;
+            updateSpin(entry, row, sampleTime, now);
 
             /* Per entry, not per node: how far the object moved over this segment is one
              * distance, and every node of it has to be driven by that one number or the
@@ -509,14 +551,20 @@
             from.pos[2] + (to.pos[2] - from.pos[2]) * alpha
         );
 
-        /* Slerp rather than lerp: a component-wise blend of two quaternions is not a
-         * rotation, and shows up as an object shrinking as it turns. */
-        mesh.quaternion
-            .set(from.rot[0], from.rot[1], from.rot[2], from.rot[3])
-            .slerp(
-                _scratch.set(to.rot[0], to.rot[1], to.rot[2], to.rot[3]),
-                alpha
-            );
+        if (entry.spin) {
+            /* Not delayed: the spin prediction is valid from the newest sample onwards,
+             * so there is nothing to wait for. Position above still is. */
+            spinRotation(entry.spin, performance.now(), mesh.quaternion);
+        } else {
+            /* Slerp rather than lerp: a component-wise blend of two quaternions is not a
+             * rotation, and shows up as an object shrinking as it turns. */
+            mesh.quaternion
+                .set(from.rot[0], from.rot[1], from.rot[2], from.rot[3])
+                .slerp(
+                    _scratch.set(to.rot[0], to.rot[1], to.rot[2], to.rot[3]),
+                    alpha
+                );
+        }
 
         if (entry.nodeGroups) {
             /* One travel for the whole object, in blocks, signed along entry.roll. Each
@@ -585,7 +633,101 @@
     }
 
     var _scratch = null;
+    var _spinCorrection = null;
     var UP = null;
+
+    /**
+     * A row's "spin" as {axis, rate}, with the sign folded into the axis so rate is always
+     * positive, or null for none: absent, malformed, zero, or not finite. Null means the
+     * object uses the ordinary interpolation, exactly as if spin did not exist.
+     */
+    function parseSpin(raw) {
+        if (!Array.isArray(raw) || raw.length !== 4) {
+            return null;
+        }
+        for (var i = 0; i < 4; i++) {
+            if (typeof raw[i] !== "number" || !isFinite(raw[i])) {
+                return null;
+            }
+        }
+        var axis = new THREE.Vector3(raw[0], raw[1], raw[2]);
+        var rate = raw[3];
+        if (axis.lengthSq() < 1e-12 || rate === 0) {
+            return null;
+        }
+        axis.normalize();
+        if (rate < 0) {
+            axis.negate();
+            rate = -rate;
+        }
+        return {axis: axis, rate: rate};
+    }
+
+    /**
+     * Folds one sample into an object's spin state. See SPIN_CORRECTION_TAU_MS.
+     *
+     * The new state predicts R(axis, rate * (t - sampleTime)) * rot. The rotation on screen
+     * right now - the old prediction with its own correction, or the ordinary interpolation
+     * if the object was not spinning - is kept exactly by starting the new state with a
+     * correction equal to the difference, so a sample never moves anything by itself; it
+     * only changes where the object glides to. Too large a difference snaps instead.
+     *
+     * Leaving spin (rate now zero or absent) holds the newest sample, rather than letting
+     * the delayed interpolation drag the object back through the last interval.
+     */
+    function updateSpin(entry, row, sampleTime, now) {
+        var spin = parseSpin(row.spin);
+        if (!spin) {
+            if (entry.spin) {
+                entry.from = entry.to;
+                entry.spin = null;
+            }
+            return;
+        }
+        var next = {
+            axis: spin.axis,
+            rate: spin.rate,
+            q: new THREE.Quaternion(row.rot[0], row.rot[1], row.rot[2], row.rot[3]).normalize(),
+            t: sampleTime,
+            corr: new THREE.Quaternion(),
+            corrT: now
+        };
+
+        var shown = null;
+        if (entry.spin) {
+            shown = spinRotation(entry.spin, now, new THREE.Quaternion());
+        } else if (entry.mesh) {
+            shown = entry.mesh.quaternion.clone();
+        }
+        if (shown) {
+            var predicted = spinRotation(next, now, new THREE.Quaternion());
+            var error = shown.multiply(predicted.invert());
+            var angle = 2 * Math.acos(Math.min(1, Math.abs(error.w)));
+            var sameAxis = !entry.spin || entry.spin.axis.dot(next.axis) >= SPIN_AXIS_SNAP_DOT;
+            if (sameAxis && angle <= SPIN_SNAP_RADIANS) {
+                next.corr.copy(error);
+            } else {
+                debug("spin: snapped", row.id, {angle: angle, sameAxis: sameAxis});
+            }
+        }
+        entry.spin = next;
+    }
+
+    /**
+     * A spin state's rotation at browser time t, written into out: the sample turned on by
+     * rate for the time since it was taken, about the world axis (so on the left), with the
+     * decaying correction on the left of that.
+     */
+    function spinRotation(spin, t, out) {
+        var elapsedS = Math.max(0, t - spin.t) / 1000;
+        out.setFromAxisAngle(spin.axis, (spin.rate * elapsedS) % (Math.PI * 2)).multiply(spin.q);
+        var weight = Math.exp(-Math.max(0, t - spin.corrT) / SPIN_CORRECTION_TAU_MS);
+        if (weight > 1e-4) {
+            _spinCorrection.set(0, 0, 0, 1).slerp(spin.corr, weight);
+            out.premultiply(_spinCorrection);
+        }
+        return out;
+    }
 
     /**
      * The forward direction a single node is driven by, as a unit vector in the object's

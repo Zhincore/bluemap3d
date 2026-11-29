@@ -167,10 +167,22 @@ public final class SceneObjectTracker {
                 // Render the mesh we have, even if a newer one is on its way.
                 rows.add(new Row(providerId, object.id(), object.label(),
                         object.dimension().location().toString(),
-                        current.meshUrl(), object.position(), object.rotation()));
+                        current.meshUrl(), object.position(), object.rotation(),
+                        spinOf(object.angularVelocity())));
             }
         }
         return any;
+    }
+
+    /**
+     * An object's angular velocity as it goes into the feed, or {@code null} when it has
+     * none worth sending: absent, zero, or not finite.
+     */
+    private static SceneObject.AngularVelocity spinOf(SceneObject.AngularVelocity velocity) {
+        if (velocity == null || velocity.radiansPerSecond() == 0f || !Float.isFinite(velocity.radiansPerSecond())) {
+            return null;
+        }
+        return velocity;
     }
 
     /**
@@ -228,8 +240,10 @@ public final class SceneObjectTracker {
     }
 
     /**
-     * The live feed. Positions and rotations only: geometry is already in the browser,
-     * so this stays a few dozen bytes per object however large the object is.
+     * The live feed. Positions and rotations only, plus an optional {@code spin} per
+     * object and a {@code serverMs} beside them when any object has one: geometry is
+     * already in the browser, so this stays a few dozen bytes per object however large
+     * the object is.
      */
     private static String toJson(List<Row> rows, Map<String, List<String>> dimensionMaps,
                                  int intervalTicks, int tilesVersion,
@@ -241,6 +255,20 @@ public final class SceneObjectTracker {
             // Lets the browser size its interpolation window to the real publish rate
             // instead of guessing.
             json.name("intervalMs").value(intervalTicks * 50L);
+
+            // The server's wall clock as this feed was written, which is when every
+            // rotation in it was sampled. Only there when some object carries a spin: the
+            // browser uses it to tell how old a sample is when it arrives, by comparing
+            // feeds against each other rather than against its own clock, so the two
+            // clocks never have to agree. Absent otherwise, so a feed without spinning
+            // objects is unchanged.
+            boolean anySpin = false;
+            for (Row row : rows) {
+                anySpin |= row.spin() != null;
+            }
+            if (anySpin) {
+                json.name("serverMs").value(System.currentTimeMillis());
+            }
 
             // Bumped whenever terrain tiles were queued for re-render. The browser watches
             // this to know its downloaded terrain is stale, because BlueMap's webapp never
@@ -298,6 +326,18 @@ public final class SceneObjectTracker {
                         .value(round(rotation.z))
                         .value(round(rotation.w))
                         .endArray();
+                // Axis then signed radians per second; see SceneObject.angularVelocity.
+                // The rate gets more digits than a coordinate: an error in it accumulates
+                // between samples, where an error in a position does not.
+                SceneObject.AngularVelocity spin = row.spin();
+                if (spin != null) {
+                    json.name("spin").beginArray()
+                            .value(round(spin.axis().x))
+                            .value(round(spin.axis().y))
+                            .value(round(spin.axis().z))
+                            .value(Math.round(spin.radiansPerSecond() * 100_000.0) / 100_000.0)
+                            .endArray();
+                }
                 json.endObject();
             }
             json.endArray();
@@ -319,6 +359,7 @@ public final class SceneObjectTracker {
     }
 
     private record Row(String provider, String id, String label, String dimension,
-                       String meshUrl, Vec3 position, Quaternionf rotation) {
+                       String meshUrl, Vec3 position, Quaternionf rotation,
+                       SceneObject.AngularVelocity spin) {
     }
 }

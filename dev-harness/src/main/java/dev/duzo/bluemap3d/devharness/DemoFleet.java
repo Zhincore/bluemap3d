@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -19,7 +20,8 @@ import java.util.List;
 import java.util.Random;
 
 /**
- * Four fake turtles wandering a superflat, for seeing the pipeline work in a browser.
+ * Four fake turtles wandering a superflat, and one block spinning above them, for seeing
+ * the pipeline work in a browser.
  *
  * <p>This is the cheap end-to-end test. It exercises everything that matters without
  * needing CC:Tweaked, Sable or Create installed: geometry gets meshed and published once,
@@ -40,7 +42,18 @@ public final class DemoFleet implements SceneObjectProvider {
     /** Radians per tick of turn. Gentle, so a turn is visibly interpolated. */
     private static final double TURN_RATE = 0.06;
 
+    /**
+     * The spinner: a block turning steadily about a tilted world axis, with that rate
+     * stated through {@link SceneObject#angularVelocity()}. If it turns smoothly at any
+     * poll timing, the browser's spin prediction works; if it steps twice a second, it
+     * does not.
+     */
+    private static final Vector3f SPIN_AXIS = new Vector3f(1f, 2f, 0f).normalize();
+    /** Radians per second; per tick it is this over 20. */
+    private static final float SPIN_RATE = 1.5f;
+
     private final List<Bot> bots = new ArrayList<>();
+    private long ticks;
     private final Random random = new Random(20260801L);
 
     public DemoFleet() {
@@ -68,6 +81,7 @@ public final class DemoFleet implements SceneObjectProvider {
 
     /** Steps the simulation. Called once per server tick. */
     public void tick() {
+        ticks++;
         for (Bot bot : bots) {
             if (random.nextInt(60) == 0) {
                 bot.targetYaw = random.nextDouble() * Math.PI * 2;
@@ -135,7 +149,41 @@ public final class DemoFleet implements SceneObjectProvider {
                 }
             });
         }
+        out.add(spinner(dimension, y + 3.0));
         return out;
+    }
+
+    private SceneObject spinner(ResourceKey<Level> dimension, double y) {
+        Vec3 position = new Vec3(0.5, y, 0.5);
+        float angle = (float) ((ticks * (double) SPIN_RATE / 20.0) % (Math.PI * 2));
+        Quaternionf rotation = new Quaternionf().rotationAxis(angle, SPIN_AXIS);
+        SceneObject.AngularVelocity velocity = new SceneObject.AngularVelocity(SPIN_AXIS, SPIN_RATE);
+        return new SceneObject() {
+            @Override public String id() {
+                return "Spinner-05";
+            }
+            @Override public BlockVolume geometry() {
+                return BlockVolume.single(Blocks.OBSERVER.defaultBlockState());
+            }
+            @Override public long geometryVersion() {
+                return 1L;
+            }
+            @Override public Vec3 position() {
+                return position;
+            }
+            @Override public Quaternionf rotation() {
+                return rotation;
+            }
+            @Override public AngularVelocity angularVelocity() {
+                return velocity;
+            }
+            @Override public String label() {
+                return "Spinner-05";
+            }
+            @Override public ResourceKey<Level> dimension() {
+                return dimension;
+            }
+        };
     }
 
     private static double wrapAngle(double radians) {
