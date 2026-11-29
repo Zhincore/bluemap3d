@@ -285,6 +285,12 @@ public final class BearingProvider implements SceneObjectProvider {
      * entirely: no read is attempted, and its last known pose keeps publishing as-is. A
      * cached entry whose chunk is loaded but whose block entity is gone is dropped - the
      * bearing was broken while its chunk was loaded, the ordinary case.
+     *
+     * <p>Unlike a contraption's entity, a block entity needs no second check: it belongs to
+     * the {@code LevelChunk} itself and is in it whenever {@code getChunkNow} returns that
+     * chunk, which is only while the chunk's ticket level gives it {@code FULL} status. There
+     * is no separately loaded, separately visible store for it the way there is for
+     * entities.
      */
     private void refreshLoadedEntries(ServerLevel level, LevelPoses poses) {
         Map<BlockPos, BearingPose> cache = poses.entries;
@@ -297,6 +303,7 @@ public final class BearingProvider implements SceneObjectProvider {
             if (!(blockEntity instanceof IBearingBlockEntity bearing)) {
                 cache.remove(pos);
                 poses.saved.setDirty();
+                LOGGER.debug("Dropped cached bearing {}: its chunk is loaded and the bearing is gone", pos);
                 continue;
             }
             recordPose(poses, cache.get(pos), bearing, blockEntity);
@@ -354,6 +361,7 @@ public final class BearingProvider implements SceneObjectProvider {
         LevelPoses poses = new LevelPoses(saved);
         saved.readEntries(BearingProvider::readPose, entry -> poses.entries.put(entry.getKey(), entry.getValue()));
         saved.writeWith(() -> writePoses(poses));
+        LOGGER.debug("Restored {} cached bearings for {}", poses.entries.size(), level.dimension().location());
         return poses;
     }
 
@@ -579,6 +587,7 @@ public final class BearingProvider implements SceneObjectProvider {
                     boolean evict = size() > CreateConfig.MAX_BEARING_CACHE_ENTRIES.get();
                     if (evict) {
                         saved.setDirty();
+                        LOGGER.debug("Dropped cached bearing {}: evicted, over maxBearingCacheEntries", eldest.getKey());
                     }
                     return evict;
                 }

@@ -250,8 +250,11 @@ public final class StationFlagProvider implements SceneObjectProvider {
             }
         }
         // A yaw for a station the graph no longer has can never be drawn again.
+        int before = yaws.entries.size();
         if (yaws.entries.keySet().retainAll(stationIds)) {
             yaws.saved.setDirty();
+            LOGGER.debug("Dropped {} cached station flag yaws in {}: their stations left the railway graph",
+                    before - yaws.entries.size(), dimension.location());
         }
         if (stations.isEmpty()) {
             return List.of();
@@ -327,6 +330,7 @@ public final class StationFlagProvider implements SceneObjectProvider {
         LevelYaws yaws = new LevelYaws(saved);
         saved.readEntries(StationFlagProvider::readYaw, entry -> yaws.entries.put(entry.getKey(), entry.getValue()));
         saved.writeWith(() -> writeYaws(yaws));
+        LOGGER.debug("Restored {} cached station flag yaws for {}", yaws.entries.size(), level.dimension().location());
         return yaws;
     }
 

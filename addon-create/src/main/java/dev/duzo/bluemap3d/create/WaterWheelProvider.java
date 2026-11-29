@@ -266,7 +266,8 @@ public final class WaterWheelProvider implements SceneObjectProvider {
     /**
      * Keeps every known wheel whose chunk is loaded current on every publish, drops one
      * whose chunk is loaded but whose block entity is gone, and leaves one in an unloaded
-     * chunk alone - the same rules as {@link BearingProvider}'s refresh.
+     * chunk alone - the same rules as {@link BearingProvider}'s refresh, and sound for the
+     * same reason: a block entity is part of the chunk {@code getChunkNow} returns.
      */
     private void refreshLoadedEntries(ServerLevel level, LevelWheels wheels) {
         Map<BlockPos, WheelPose> cache = wheels.entries;
@@ -278,6 +279,7 @@ public final class WaterWheelProvider implements SceneObjectProvider {
             if (!(chunk.getBlockEntity(pos) instanceof WaterWheelBlockEntity wheel)) {
                 cache.remove(pos);
                 wheels.saved.setDirty();
+                LOGGER.debug("Dropped cached water wheel {}: its chunk is loaded and the wheel is gone", pos);
                 continue;
             }
             recordPose(wheels, cache.get(pos), wheel);
@@ -385,6 +387,7 @@ public final class WaterWheelProvider implements SceneObjectProvider {
         LevelWheels wheels = new LevelWheels(saved);
         saved.readEntries(WaterWheelProvider::readWheel, entry -> wheels.entries.put(entry.getKey(), entry.getValue()));
         saved.writeWith(() -> writeWheels(wheels));
+        LOGGER.debug("Restored {} cached water wheels for {}", wheels.entries.size(), level.dimension().location());
         return wheels;
     }
 
@@ -619,6 +622,8 @@ public final class WaterWheelProvider implements SceneObjectProvider {
                     boolean evict = size() > CreateConfig.MAX_WATER_WHEEL_CACHE_ENTRIES.get();
                     if (evict) {
                         saved.setDirty();
+                        LOGGER.debug("Dropped cached water wheel {}: evicted, over maxWaterWheelCacheEntries",
+                                eldest.getKey());
                     }
                     return evict;
                 }

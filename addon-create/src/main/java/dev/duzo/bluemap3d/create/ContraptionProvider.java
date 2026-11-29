@@ -101,10 +101,11 @@ import java.util.function.Supplier;
  * published from the cache while it is not. That keeps a windmill's sails on the map next
  * to the cap {@link BearingProvider} keeps publishing for the same bearing.
  *
- * <p>A cached entry is kept for as long as the chunk its entity was last stored in is not
- * loaded, or is loaded with its entities not yet read in; once both are true and the
- * entity is still absent, the contraption was disassembled or left, and the entry is
- * dropped. See {@link #cachedContraptions}. When the chunk loads again the live entity is
+ * <p>A cached entry is kept until the entity manager has the chunk its entity was last
+ * stored in with entities loaded and ticking; if the entity is still absent then, the
+ * contraption was disassembled or left, and the entry is dropped. See
+ * {@link #cachedContraptions}. Cache transitions - kept as unloaded, live again, dropped
+ * and why, restored from disk - are logged at debug level, once each. When the chunk loads again the live entity is
  * published under the same id and its snapshot replaces the cached one.
  *
  * <p>A contraption turned by a bearing goes on turning while cached, by its last per-tick
@@ -535,13 +536,16 @@ public final class ContraptionProvider implements SceneObjectProvider {
     private LevelContraptions loadContraptions(ServerLevel level, int maxBlocks) {
         SavedCache saved = store.open(level, CONTRAPTION_DATA_NAME, CONTRAPTION_DATA_VERSION);
         LevelContraptions cache = new LevelContraptions(saved);
+        int[] restored = {0};
         saved.readEntries(tag -> readContraption(level, maxBlocks, tag), entry -> {
+            restored[0]++;
             cache.entries.put(entry.getKey(), entry.getValue());
             if (entry.getValue().version != entry.getValue().storedVersion) {
                 saved.setDirty();
             }
         });
         saved.writeWith(() -> writeContraptions(cache));
+        LOGGER.debug("Restored {} cached contraptions for {}", restored[0], level.dimension().location());
         return cache;
     }
 
@@ -630,14 +634,25 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * Publishes every cached contraption with no live entity this pass, for as long as its
      * entity could still exist unseen - see the class header.
      *
-     * <p>An entry is dropped once the chunk its entity was last stored in is loaded with its
-     * entities loaded too and the entity still is not there: the contraption was
-     * disassembled, destroyed or carried off while that chunk was loaded. Both checks are
-     * reads only - {@code getChunkNow} returns {@code null} rather than loading anything,
-     * and {@link ServerLevel#areEntitiesLoaded} only consults the entity manager's status
-     * map, which marks a chunk loaded in the same step that adds its entities to the level.
-     * The second check is what keeps a contraption on the map across the gap between its
-     * chunk loading and its entities being read in, which happens off-thread and later.
+     * <p>An entry is dropped only when the entity manager itself says that the entity, if it
+     * existed, would have been in this pass's {@code getEntities} result: the chunk it was
+     * last stored in has its entities loaded ({@link ServerLevel#areEntitiesLoaded}, status
+     * {@code LOADED}, set in the same step that adds them) and that chunk's entity
+     * visibility is {@code TICKING} ({@link ServerLevel#isNaturalSpawningAllowed(ChunkPos)},
+     * which is exactly {@code PersistentEntitySectionManager.canPositionTick}). An entity
+     * added to a section with an accessible visibility is tracked at once, and
+     * {@code getEntities} reads the tracked set, so in that state an absent entity really is
+     * gone: disassembled, destroyed or carried off.
+     *
+     * <p>Both inputs are the entity manager's own state. Whether the chunk is present in
+     * {@code ServerChunkCache} is deliberately not one of them: that is the chunk holder's
+     * ticket level, a different subsystem whose changes reach the entity manager through
+     * {@code ChunkHolder.updateFutures} and, on promotion, a task queued on the main thread
+     * executor, so the two are not guaranteed to agree at every publish. A chunk that is
+     * merely accessible ({@code TRACKED}, at the edge of a player's range) is also kept
+     * rather than judged - there is no public query for that visibility - so a contraption
+     * taken apart there is dropped once its chunk next entity-ticks. Nothing here loads
+     * anything.
      *
      * <p>Iterated through a copy of the entry set, which in an access-ordered map does not
      * count as an access: an unloaded contraption ages towards eviction from the moment it
@@ -656,10 +671,17 @@ public final class ContraptionProvider implements SceneObjectProvider {
             }
             ContraptionCache cached = entry.getValue();
             Pose pose = cached.pose;
-            boolean chunkLoaded = level.getChunkSource().getChunkNow(pose.chunkX(), pose.chunkZ()) != null;
-            if (chunkLoaded && level.areEntitiesLoaded(ChunkPos.asLong(pose.chunkX(), pose.chunkZ()))) {
-                cache.remove(objectId);
+            ChunkPos chunk = new ChunkPos(pose.chunkX(), pose.chunkZ());
+            boolean entitiesLoaded = level.areEntitiesLoaded(chunk.toLong());
+            boolean entitiesTicking = level.isNaturalSpawningAllowed(chunk);
+            if (entitiesLoaded && entitiesTicking) {
+                cache.remove(objectId, "its chunk " + chunk + " has its entities loaded and ticking, and the entity is not there");
                 continue;
+            }
+            if (!cached.fromCache) {
+                cached.fromCache = true;
+                LOGGER.debug("Contraption {} has no live entity; publishing it from the cache "
+                        + "(chunk {}: entities loaded {}, ticking {})", objectId, chunk, entitiesLoaded, entitiesTicking);
             }
             out.add(sceneObjectOf(objectId, cached.volume, cached.version, pose.position(),
                     pose.rotationAt(gameTime), level.dimension()));
@@ -691,18 +713,18 @@ public final class ContraptionProvider implements SceneObjectProvider {
                                       String objectId, LevelContraptions cache, long gameTime) {
         if (entity.isRemoved()) {
             // Create discards a contraption entity when it disassembles. Nothing left to read.
-            cache.remove(objectId);
+            cache.remove(objectId, "its entity is removed");
             return null;
         }
         Contraption contraption = entity.getContraption();
         if (contraption == null) {
             // The window between the entity existing and its contraption being attached.
-            cache.remove(objectId);
+            cache.remove(objectId, "its entity has no contraption");
             return null;
         }
         CarriageGeometry geometry = buildGeometry(contraption, maxBlocks, entity.blockPosition());
         if (geometry == null) {
-            cache.remove(objectId);
+            cache.remove(objectId, "it has nothing to draw or is over the block limit");
             return null;
         }
 
@@ -726,6 +748,10 @@ public final class ContraptionProvider implements SceneObjectProvider {
         cached.volume = geometry.volume();
         cached.version = geometry.version();
         cached.pose = pose;
+        if (cached.fromCache) {
+            cached.fromCache = false;
+            LOGGER.debug("Contraption {} is live again", objectId);
+        }
         if (differsFromSaved(cached, pose, geometry.version())) {
             if (cached.contraptionTag == null || cached.savedVersion != geometry.version()) {
                 cached.contraptionTag = geometryTagOf(contraption);
@@ -1465,15 +1491,19 @@ public final class ContraptionProvider implements SceneObjectProvider {
                     boolean evict = size() > CreateConfig.MAX_CONTRAPTION_CACHE_ENTRIES.get();
                     if (evict) {
                         saved.setDirty();
+                        LOGGER.debug("Dropped cached contraption {}: evicted, over maxContraptionCacheEntries",
+                                eldest.getKey());
                     }
                     return evict;
                 }
             };
         }
 
-        void remove(String objectId) {
+        /** Drops an entry, logging why once - the entry is gone afterwards, so never twice. */
+        void remove(String objectId, String reason) {
             if (entries.remove(objectId) != null) {
                 saved.setDirty();
+                LOGGER.debug("Dropped cached contraption {}: {}", objectId, reason);
             }
         }
     }
@@ -1493,6 +1523,8 @@ public final class ContraptionProvider implements SceneObjectProvider {
         long savedVersion;
         /** The version read from disk, kept only to notice it differs from the rebuilt one. */
         long storedVersion;
+        /** Whether the last publish came from the cache rather than a live entity; for logging transitions. */
+        boolean fromCache;
         /** The blocks {@link #savedVersion} was built from, as {@link #geometryTagOf} writes them. */
         CompoundTag contraptionTag;
     }
