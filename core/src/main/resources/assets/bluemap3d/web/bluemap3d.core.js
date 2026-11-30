@@ -788,8 +788,7 @@
      * state with a correction equal to the difference, so a sample never moves anything by
      * itself; it only changes where the object glides to. It snaps - no correction at all -
      * when there is nothing to continue: the object was not spinning (first sighting, or
-     * the server just handed over from its cache, which it marks by publishing one sample
-     * without a spin), the previous sample is more than SPIN_GAP_INTERVALS old, the axis
+     * starting up), the previous sample is more than SPIN_GAP_INTERVALS old, the axis
      * changed, or the difference is more than a real desync could explain (see
      * SPIN_DESYNC_FRACTION).
      *

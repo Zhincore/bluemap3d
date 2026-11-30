@@ -619,6 +619,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
         cached.savedVersion = geometry.version();
         cached.storedVersion = tag.getLong("GeometryVersion");
         cached.contraptionTag = contraptionTag;
+        cached.handover = true;
         return Map.entry(objectId, cached);
     }
 
@@ -709,6 +710,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
                 continue;
             }
             cached.liveRotation = null;
+            cached.handover = true;
             if (!cached.fromCache) {
                 cached.fromCache = true;
                 LOGGER.debug("Contraption {} has no live entity; publishing it from the cache "
@@ -775,15 +777,24 @@ public final class ContraptionProvider implements SceneObjectProvider {
             cache.entries.put(objectId, cached);
         }
         Spin spin = confirmedSpin(cached, spinOf(entity, rotation), rotation, gameTime);
-        Pose pose = new Pose(position, rotation, spin, gameTime, chunk.x, chunk.z);
 
         cached.volume = geometry.volume();
         cached.version = geometry.version();
-        cached.pose = pose;
         if (cached.fromCache) {
             cached.fromCache = false;
             LOGGER.debug("Contraption {} is live again", objectId);
         }
+        if (holdsCachedSpin(cached)) {
+            Pose held = cached.pose;
+            return sceneObjectOf(objectId, geometry.volume(), geometry.version(), held.position(),
+                    held.rotationAt(gameTime), dimension, angularVelocityOf(held.spin()));
+        }
+        if (cached.handover) {
+            cached.handover = false;
+            LOGGER.debug("Contraption {} handed over from its cached spin to the live one", objectId);
+        }
+        Pose pose = new Pose(position, rotation, spin, gameTime, chunk.x, chunk.z);
+        cached.pose = pose;
         if (differsFromSaved(cached, pose, geometry.version())) {
             if (cached.contraptionTag == null || cached.savedVersion != geometry.version()) {
                 cached.contraptionTag = geometryTagOf(contraption);
@@ -926,12 +937,12 @@ public final class ContraptionProvider implements SceneObjectProvider {
      * sample's rotation turned on by that step for the ticks in between landing on this
      * sample's rotation. A zero candidate - stopped or stalled - is believed at once.
      *
-     * <p>The first live sample after a handover from the cache therefore publishes no spin,
-     * and the browser treats the next sample that has one as a fresh start rather than a
-     * correction - see {@code updateSpin} in {@code bluemap3d.core.js}.
+     * <p>{@link ContraptionCache#spinConfirmed} records whether this sample's step was
+     * measured (confirmed, or zero) rather than carried over.
      */
     private static Spin confirmedSpin(ContraptionCache cached, Spin candidate, Quaternionf rotation, long gameTime) {
         Spin confirmed;
+        cached.spinConfirmed = true;
         if (candidate.radiansPerTick() == 0f) {
             confirmed = Spin.NONE;
         } else if (cached.liveRotation != null && gameTime > cached.liveTime
@@ -939,15 +950,27 @@ public final class ContraptionProvider implements SceneObjectProvider {
                 && Math.abs(cached.liveCandidate.radiansPerTick() - candidate.radiansPerTick()) <= SAVE_STEP_TOLERANCE_RADIANS
                 && turnsInto(cached.liveRotation, candidate, gameTime - cached.liveTime, rotation)) {
             confirmed = candidate;
-        } else if (cached.liveRotation != null && cached.pose != null) {
-            confirmed = cached.pose.spin();
         } else {
-            confirmed = Spin.NONE;
+            cached.spinConfirmed = false;
+            confirmed = cached.liveRotation != null && cached.pose != null ? cached.pose.spin() : Spin.NONE;
         }
         cached.liveRotation = rotation;
         cached.liveTime = gameTime;
         cached.liveCandidate = candidate;
         return confirmed;
+    }
+
+    /**
+     * Whether a live entity is still published from its cached pose. A contraption that was
+     * turning while cached goes on turning from that pose, at that step, until its entity's
+     * own step is measured - {@link #confirmedSpin} - so the picture changes hands once,
+     * from the extrapolated angle to the real one, with no standstill in between. An entity
+     * whose chunk is loaded but not entity-ticking never confirms and stays held, the same
+     * as while it was unloaded.
+     */
+    private static boolean holdsCachedSpin(ContraptionCache cached) {
+        return cached.handover && !cached.spinConfirmed
+                && cached.pose != null && cached.pose.spin().radiansPerTick() != 0f;
     }
 
     /**
@@ -1694,6 +1717,10 @@ public final class ContraptionProvider implements SceneObjectProvider {
         Quaternionf liveRotation;
         long liveTime;
         Spin liveCandidate = Spin.NONE;
+        /** Whether the last live sample's step was measured rather than carried over. */
+        boolean spinConfirmed;
+        /** Whether no live sample has replaced the cached pose yet; see {@link #holdsCachedSpin}. */
+        boolean handover;
         /** The blocks {@link #savedVersion} was built from, as {@link #geometryTagOf} writes them. */
         CompoundTag contraptionTag;
     }
