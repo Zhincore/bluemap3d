@@ -44,7 +44,7 @@
 
     var FEED_URL = "assets/bluemap3d/entities3d.json";
     var LOG = "[BlueMap3D]";
-    var BUILD = "core-12";
+    var BUILD = "core-13";
 
     /* Verbose per-poll diagnostics. Off by default - at two polls a second it is a lot of
      * console for a working install. Turn it on at runtime with
@@ -209,8 +209,16 @@
             reloadTerrainNow: function () {
                 lastTileReload = 0;
                 reloadTerrain("manual");
-            }
+            },
+            apiVersion: API_VERSION,
+            objectTransform: objectTransform,
+            onFrame: onFrameListener
         };
+        try {
+            window.dispatchEvent(new CustomEvent("bluemap3dReady", {detail: {apiVersion: API_VERSION}}));
+        } catch (e) {
+            console.warn(LOG, "could not dispatch bluemap3dReady", e);
+        }
 
         console.info(LOG, BUILD, "attached to BlueMap's marker scene.",
             "Diagnostics: window.__bluemap3d.stats()");
@@ -544,6 +552,105 @@
             var span = entry.to.t - entry.from.t;
             var alpha = span > 0 ? (renderAt - entry.from.t) / span : 1;
             writeTransform(entry, alpha < 0 ? 0 : (alpha > 1 ? 1 : alpha));
+        }
+        notifyFrameListeners();
+    }
+
+    // -----------------------------------------------------------------------------
+    // Public API for other scripts
+    // -----------------------------------------------------------------------------
+    //
+    // window.__bluemap3d.apiVersion       (number, 1)
+    // window.__bluemap3d.objectTransform(id[, out])
+    // window.__bluemap3d.onFrame(callback) -> unregister function
+    //
+    // For another BlueMap add-on's browser script that draws its own three.js models and
+    // needs them to follow a BlueMap3D object exactly, in the same frame - a minecart
+    // under a Create minecart contraption, a player sitting on a contraption.
+    //
+    // Ids are the feed's "id": the provider id, a slash, then the provider's own object
+    // id, e.g. "create_contraptions/minecraft/overworld/<entity uuid>" for a Create
+    // contraption, "create_contraptions/minecraft/overworld/<train uuid>/<carriage index>"
+    // for a carriage. See entities3d.json for the ids that currently exist.
+    //
+    // objectTransform returns the transform written to that object's mesh in the current
+    // frame - interpolated, or turned on by its spin - in BlueMap world (block)
+    // coordinates: {position: [x, y, z], quaternion: [x, y, z, w]}. "position" is the
+    // world position of the object's pivot and "quaternion" its rotation about that pivot,
+    // exactly as the feed defines pos and rot. It returns null, and never throws, when
+    // the id is unknown, the object's mesh is not loaded yet, or the object is hidden
+    // because the map being viewed is of another dimension. Pass an object of the same
+    // shape as "out" to have it filled instead of a new one allocated.
+    //
+    // onFrame calls back once per rendered frame, right after every object's transform has
+    // been written, so a follower reading objectTransform from it is in step with this
+    // frame. It is driven by BlueMap's bluemapRenderFrame event, so it is not called at all
+    // while the map is not rendering - a hidden tab, a minimised window - and neither is
+    // anything else that moves objects. A callback that throws is logged once and kept.
+    //
+    // window.__bluemap3d itself only exists once BlueMap3D has attached to BlueMap's
+    // viewer; a "bluemap3dReady" event is dispatched on window at that moment, so a script
+    // that loads earlier can wait for it instead of polling.
+
+    var API_VERSION = 1;
+
+    /* {callback, failed} */
+    var frameListeners = [];
+
+    function notifyFrameListeners() {
+        if (frameListeners.length === 0) {
+            return;
+        }
+        var listeners = frameListeners.slice();
+        for (var i = 0; i < listeners.length; i++) {
+            var listener = listeners[i];
+            try {
+                listener.callback();
+            } catch (e) {
+                if (!listener.failed) {
+                    listener.failed = true;
+                    console.error(LOG, "an onFrame callback threw; it stays registered,"
+                        + " but further errors from it are not logged.", e);
+                }
+            }
+        }
+    }
+
+    function onFrameListener(callback) {
+        if (typeof callback !== "function") {
+            throw new TypeError("onFrame needs a function");
+        }
+        var listener = {callback: callback, failed: false};
+        frameListeners.push(listener);
+        return function unregister() {
+            var index = frameListeners.indexOf(listener);
+            if (index >= 0) {
+                frameListeners.splice(index, 1);
+            }
+        };
+    }
+
+    function objectTransform(id, out) {
+        try {
+            var entry = objects[id];
+            if (!entry || !entry.mesh || !entry.to || !entry.mesh.visible) {
+                return null;
+            }
+            var p = entry.mesh.position;
+            var q = entry.mesh.quaternion;
+            if (!out || !out.position || !out.quaternion) {
+                out = {position: [0, 0, 0], quaternion: [0, 0, 0, 1]};
+            }
+            out.position[0] = p.x;
+            out.position[1] = p.y;
+            out.position[2] = p.z;
+            out.quaternion[0] = q.x;
+            out.quaternion[1] = q.y;
+            out.quaternion[2] = q.z;
+            out.quaternion[3] = q.w;
+            return out;
+        } catch (e) {
+            return null;
         }
     }
 

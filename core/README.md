@@ -58,6 +58,26 @@ Implement `SceneObjectProvider` and register it. Anything with blocks and a posi
 drawn. The API is `dev.duzo.bluemap3d.api` and the javadoc covers it with an example. No
 client side code, no JavaScript.
 
+## Following objects from another browser script
+
+Another add-on's browser script can make its own three.js models follow a BlueMap3D object
+in the same frame. Once BlueMap3D has attached to the map (a `bluemap3dReady` event fires on
+`window`), `window.__bluemap3d` offers:
+
+- `apiVersion`: `1`. Check it before using anything below.
+- `objectTransform(id, out?)`: the object's transform as drawn this frame, in world block
+  coordinates, as `{position: [x, y, z], quaternion: [x, y, z, w]}` - the pivot's position
+  and the rotation about it. `null` if the object is unknown, its mesh is still loading, or it
+  is hidden because another dimension's map is open. Never throws. Pass `out` to reuse an
+  object.
+- `onFrame(callback)`: called once per rendered frame, right after every object has moved.
+  Returns a function that unregisters it. Not called while the map is not rendering, such as
+  in a hidden tab.
+
+The `id` is the feed's id in `assets/bluemap3d/entities3d.json`: the provider id, `/`, then
+the provider's object id. For example `create_contraptions/minecraft/overworld/<entity uuid>`
+for a Create contraption.
+
 ## Links
 
 - [BlueMap](https://modrinth.com/mod/bluemap)
