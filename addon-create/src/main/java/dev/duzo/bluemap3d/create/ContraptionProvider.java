@@ -5,6 +5,7 @@ import com.simibubi.create.content.contraptions.AbstractContraptionEntity;
 import com.simibubi.create.content.contraptions.Contraption;
 import com.simibubi.create.content.contraptions.ControlledContraptionEntity;
 import com.simibubi.create.api.contraption.ContraptionType;
+import com.simibubi.create.infrastructure.config.AllConfigs;
 import com.simibubi.create.content.trains.entity.Carriage;
 import com.simibubi.create.content.trains.entity.CarriageContraptionEntity;
 import com.simibubi.create.content.trains.entity.Train;
@@ -707,6 +708,7 @@ public final class ContraptionProvider implements SceneObjectProvider {
                 cache.remove(objectId, "its chunk " + chunk + " has its entities loaded and ticking, and the entity is not there");
                 continue;
             }
+            cached.liveRotation = null;
             if (!cached.fromCache) {
                 cached.fromCache = true;
                 LOGGER.debug("Contraption {} has no live entity; publishing it from the cache "
@@ -767,13 +769,14 @@ public final class ContraptionProvider implements SceneObjectProvider {
         // plus PIVOT can sit across a chunk border from the entity, and the entity is
         // stored, unloaded and loaded with the chunk it is actually in.
         ChunkPos chunk = entity.chunkPosition();
-        Pose pose = new Pose(position, rotation, spinOf(entity, rotation), gameTime, chunk.x, chunk.z);
-
         ContraptionCache cached = cache.entries.get(objectId);
         if (cached == null) {
             cached = new ContraptionCache();
             cache.entries.put(objectId, cached);
         }
+        Spin spin = confirmedSpin(cached, spinOf(entity, rotation), rotation, gameTime);
+        Pose pose = new Pose(position, rotation, spin, gameTime, chunk.x, chunk.z);
+
         cached.volume = geometry.volume();
         cached.version = geometry.version();
         cached.pose = pose;
@@ -877,8 +880,92 @@ public final class ContraptionProvider implements SceneObjectProvider {
      *
      * <p>Pistons, pulleys and gantries carry a null axis, and a minecart contraption is not
      * a controlled one at all; they get no step and are published at their last pose.
+     *
+     * <p>The step is clamped to {@link #maxRadiansPerTick}, and is only a candidate until
+     * {@link #confirmedSpin} has seen the contraption actually turn by it.
      */
     private Spin spinOf(AbstractContraptionEntity entity, Quaternionf current) {
+        Spin raw = rawSpinOf(entity, current);
+        float max = maxRadiansPerTick();
+        if (Math.abs(raw.radiansPerTick()) > max) {
+            return new Spin(raw.axis(), Math.copySign(max, raw.radiansPerTick()));
+        }
+        return raw;
+    }
+
+    /**
+     * Create's own ceiling on any kinetic speed, {@code CKinetics.maxRotationSpeed} (256 RPM
+     * by default), as radians per tick. A bearing cannot turn its contraption faster, so a
+     * step beyond it is a sampling artefact. Falls back to the default if Create's server
+     * config is not readable.
+     */
+    private static float maxRadiansPerTick() {
+        int rpm;
+        try {
+            rpm = AllConfigs.server().kinetics.maxRotationSpeed.get();
+        } catch (RuntimeException e) {
+            rpm = 256;
+        }
+        return (float) Math.toRadians(rpm * RPM_DEGREES_PER_TICK);
+    }
+
+    /**
+     * The step a live sample is published and cached with: {@code candidate} only once the
+     * contraption has actually been seen turning by it, otherwise the previously confirmed
+     * step, or none.
+     *
+     * <p>A freshly loaded {@link ControlledContraptionEntity} has its {@code angle} from
+     * nbt but {@code prevAngle} still at its default of 0 until its first
+     * {@code tickContraption} - and entities are loaded at the end of the level tick, after
+     * entities have ticked, so the first publish sees exactly that state. Its
+     * {@code getAngle(1) - getAngle(0)} is then the whole angle, up to 180 degrees "per
+     * tick", which drawn as a rate is a windmill spinning hundreds of RPM for one interval.
+     * An entity in a chunk that is loaded but not entity-ticking keeps that state for as
+     * long as it stays there. So a non-zero candidate is accepted only when two
+     * consecutive live samples agree on it: the same step both times, and the previous
+     * sample's rotation turned on by that step for the ticks in between landing on this
+     * sample's rotation. A zero candidate - stopped or stalled - is believed at once.
+     *
+     * <p>The first live sample after a handover from the cache therefore publishes no spin,
+     * and the browser treats the next sample that has one as a fresh start rather than a
+     * correction - see {@code updateSpin} in {@code bluemap3d.core.js}.
+     */
+    private static Spin confirmedSpin(ContraptionCache cached, Spin candidate, Quaternionf rotation, long gameTime) {
+        Spin confirmed;
+        if (candidate.radiansPerTick() == 0f) {
+            confirmed = Spin.NONE;
+        } else if (cached.liveRotation != null && gameTime > cached.liveTime
+                && cached.liveCandidate.axis().equals(candidate.axis())
+                && Math.abs(cached.liveCandidate.radiansPerTick() - candidate.radiansPerTick()) <= SAVE_STEP_TOLERANCE_RADIANS
+                && turnsInto(cached.liveRotation, candidate, gameTime - cached.liveTime, rotation)) {
+            confirmed = candidate;
+        } else if (cached.liveRotation != null && cached.pose != null) {
+            confirmed = cached.pose.spin();
+        } else {
+            confirmed = Spin.NONE;
+        }
+        cached.liveRotation = rotation;
+        cached.liveTime = gameTime;
+        cached.liveCandidate = candidate;
+        return confirmed;
+    }
+
+    /**
+     * Whether {@code from}, turned by {@code spin} for {@code ticks}, lands on {@code to}:
+     * within a degree, plus 2% of the turn for the float rounding Create's own
+     * {@code angle % 360} accumulates.
+     */
+    private static boolean turnsInto(Quaternionf from, Spin spin, long ticks, Quaternionf to) {
+        double turn = (double) spin.radiansPerTick() * ticks;
+        Quaternionf predicted = new Quaternionf()
+                .rotationAxis((float) (turn % (2.0 * Math.PI)), spin.axis()).mul(from);
+        double tolerance = Math.toRadians(1.0) + 0.02 * Math.abs(turn);
+        double error = 2.0 * Math.acos(Math.min(1.0, Math.abs(predicted.dot(to))));
+        return error <= tolerance;
+    }
+
+    /** {@link #spinOf} before the speed ceiling is applied. */
+    private Spin rawSpinOf(AbstractContraptionEntity entity, Quaternionf current) {
         if (!(entity instanceof ControlledContraptionEntity controlled)) {
             return Spin.NONE;
         }
@@ -1599,6 +1686,14 @@ public final class ContraptionProvider implements SceneObjectProvider {
         long storedVersion;
         /** Whether the last publish came from the cache rather than a live entity; for logging transitions. */
         boolean fromCache;
+        /**
+         * The previous live sample's rotation, game time and unconfirmed step, for
+         * {@link #confirmedSpin}; {@code liveRotation} is {@code null} when there is no
+         * previous live sample to compare with.
+         */
+        Quaternionf liveRotation;
+        long liveTime;
+        Spin liveCandidate = Spin.NONE;
         /** The blocks {@link #savedVersion} was built from, as {@link #geometryTagOf} writes them. */
         CompoundTag contraptionTag;
     }

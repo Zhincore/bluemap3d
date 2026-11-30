@@ -44,7 +44,7 @@
 
     var FEED_URL = "assets/bluemap3d/entities3d.json";
     var LOG = "[BlueMap3D]";
-    var BUILD = "core-11";
+    var BUILD = "core-12";
 
     /* Verbose per-poll diagnostics. Off by default - at two polls a second it is a lot of
      * console for a working install. Turn it on at runtime with
@@ -101,9 +101,19 @@
      * samples therefore trail the wall-clock prediction a little every interval, is
      * absorbed the same way. */
     var SPIN_CORRECTION_TAU_MS = 250;
-    /* Past this much disagreement the correction is not worth gliding through - a
-     * reversal, a re-assembly, a long desync - so the object snaps to the new prediction. */
-    var SPIN_SNAP_RADIANS = Math.PI / 2;
+    /* Only a small error is glided through. A real desync between two samples at rate w,
+     * one interval apart, is at most a fraction of the w * interval the browser predicted:
+     * a server at 8 ticks a second falls 60% behind, the sample-age estimate jitters by a
+     * little. Anything larger is a discontinuity - a contraption whose chunk just loaded,
+     * a re-assembly, a cached angle meeting the real one - and blending it would show it
+     * as a burst of speed, so it snaps instead. Never more than a quarter turn, never less
+     * than a few degrees of slack for rounding. */
+    var SPIN_DESYNC_FRACTION = 0.6;
+    var SPIN_MIN_CORRECTION_RADIANS = 3 * Math.PI / 180;
+    var SPIN_MAX_CORRECTION_RADIANS = Math.PI / 2;
+    /* Samples further apart than this many publish intervals - a hidden tab whose polls
+     * were throttled, a server pause - leave a prediction too old to correct from. */
+    var SPIN_GAP_INTERVALS = 2.5;
     /* Axes less aligned than this (after folding the rate's sign into the axis) count as a
      * different spin altogether, which also snaps. */
     var SPIN_AXIS_SNAP_DOT = 0.99;
@@ -666,11 +676,15 @@
     /**
      * Folds one sample into an object's spin state. See SPIN_CORRECTION_TAU_MS.
      *
-     * The new state predicts R(axis, rate * (t - sampleTime)) * rot. The rotation on screen
-     * right now - the old prediction with its own correction, or the ordinary interpolation
-     * if the object was not spinning - is kept exactly by starting the new state with a
-     * correction equal to the difference, so a sample never moves anything by itself; it
-     * only changes where the object glides to. Too large a difference snaps instead.
+     * The new state predicts R(axis, rate * (t - sampleTime)) * rot. When it continues an
+     * existing spin, the rotation on screen right now is kept exactly by starting the new
+     * state with a correction equal to the difference, so a sample never moves anything by
+     * itself; it only changes where the object glides to. It snaps - no correction at all -
+     * when there is nothing to continue: the object was not spinning (first sighting, or
+     * the server just handed over from its cache, which it marks by publishing one sample
+     * without a spin), the previous sample is more than SPIN_GAP_INTERVALS old, the axis
+     * changed, or the difference is more than a real desync could explain (see
+     * SPIN_DESYNC_FRACTION).
      *
      * Leaving spin (rate now zero or absent) holds the newest sample, rather than letting
      * the delayed interpolation drag the object back through the last interval.
@@ -693,24 +707,28 @@
             corrT: now
         };
 
-        var shown = null;
-        if (entry.spin) {
-            shown = spinRotation(entry.spin, now, new THREE.Quaternion());
-        } else if (entry.mesh) {
-            shown = entry.mesh.quaternion.clone();
-        }
-        if (shown) {
+        var prev = entry.spin;
+        if (prev) {
+            var gap = sampleTime - prev.t > SPIN_GAP_INTERVALS * intervalMs;
+            var shown = spinRotation(prev, now, new THREE.Quaternion());
             var predicted = spinRotation(next, now, new THREE.Quaternion());
             var error = shown.multiply(predicted.invert());
             var angle = 2 * Math.acos(Math.min(1, Math.abs(error.w)));
-            var sameAxis = !entry.spin || entry.spin.axis.dot(next.axis) >= SPIN_AXIS_SNAP_DOT;
-            if (sameAxis && angle <= SPIN_SNAP_RADIANS) {
+            var sameAxis = prev.axis.dot(next.axis) >= SPIN_AXIS_SNAP_DOT;
+            var bound = spinCorrectionBound(next.rate);
+            if (!gap && sameAxis && angle <= bound) {
                 next.corr.copy(error);
             } else {
-                debug("spin: snapped", row.id, {angle: angle, sameAxis: sameAxis});
+                debug("spin: snapped", row.id, {angle: angle, bound: bound, sameAxis: sameAxis, gap: gap});
             }
         }
         entry.spin = next;
+    }
+
+    /** The largest correction glided through at this rate; see SPIN_DESYNC_FRACTION. */
+    function spinCorrectionBound(rate) {
+        var bound = rate * (intervalMs / 1000) * SPIN_DESYNC_FRACTION;
+        return Math.min(SPIN_MAX_CORRECTION_RADIANS, Math.max(SPIN_MIN_CORRECTION_RADIANS, bound));
     }
 
     /**
