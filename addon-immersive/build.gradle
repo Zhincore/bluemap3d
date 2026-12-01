@@ -1,0 +1,27 @@
+plugins {
+    id 'bluemap3d-addon'
+}
+
+ext {
+    mod_id = 'bluemap3d_immersive'
+    mod_name = 'BlueMap: Immersive Engineering'
+    mod_description = 'Shows Immersive Engineering wires as real 3D cables on your BlueMap.'
+}
+
+repositories {
+    exclusiveContent {
+        forRepository {
+            maven {
+                name = 'BlameJared'
+                url = 'https://maven.blamejared.com'
+            }
+        }
+        filter { includeGroup('blusunrize.immersiveengineering') }
+    }
+}
+
+dependencies {
+    // Compile-only: the addon declares a `required` dependency on immersiveengineering in
+    // its toml, so it is always present at runtime and must never be bundled.
+    modCompileOnly "blusunrize.immersiveengineering:ImmersiveEngineering:${minecraft_version}-${immersiveengineering_version}"
+}

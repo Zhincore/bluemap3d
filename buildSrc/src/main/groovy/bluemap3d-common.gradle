@@ -175,6 +175,7 @@ afterEvaluate {
                 'computercraft_version'        : computercraft_version,
                 'create_version'               : create_version,
                 'create_version_range'         : create_version_range,
+                'immersiveengineering_version_range': immersiveengineering_version_range,
                 'mod_name'                     : project.ext.mod_name,
                 'mod_author'                   : mod_author,
                 'mod_id'                       : project.ext.mod_id,
